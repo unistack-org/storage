@@ -20,6 +20,11 @@ import (
 // ErrClosed is reported to queued operations when the ring is closed.
 var ErrClosed = errors.New("iouring: ring closed")
 
+// Logf is the ring's logging hook. The ring itself has no logger; the
+// daemon wires this to its own logger at startup. The zero value is a
+// no-op, so the ring is usable (and testable) without one.
+var Logf = func(format string, args ...any) {}
+
 // Op is an I/O operation submitted to the ring.
 type Op struct {
 	// Fd is the file descriptor (as int, matching os.File.Fd()).

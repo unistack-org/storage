@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -130,6 +131,10 @@ type uring struct {
 	wg         sync.WaitGroup
 	closer     sync.Once
 	closed     atomic.Bool
+
+	// lastEnterLog rate-limits completionLoop's enter-error logging to
+	// one line per second so a persistent fault cannot flood the log.
+	lastEnterLog atomic.Int64
 }
 
 func uringSetup(entries uint32) (int, ioParams, error) {
@@ -155,6 +160,10 @@ func uringEnter(fd uintptr, toSubmit, minComplete uint32, getevents bool) (int, 
 	}
 	return int(r1), nil
 }
+
+// enterFn is the swappable uringEnter entry point (tests replace it to
+// inject transient errors).
+var enterFn = uringEnter
 
 // New creates a ring with the given number of entries.
 func New(entries int) (Ring, error) { return newPinned(entries, nil) }
@@ -385,18 +394,48 @@ func (r *uring) ringSubmit(op Op, batch *[]uint32) bool {
 // sqHead delta: authoritative even when wake() flushed SQEs early.
 // Ops are counted outstanding at Submit-enqueue; CQEs and reclaiming
 // kernel-unreferenced SQEs here are the only decrements.
-// SQEs the kernel did not consume (EINTR partial, refused enter) get
-// an immediate error callback: the kernel never referenced those
-// slots, so the completion loop cannot complete them and reclaiming
-// them here is race-free.
+//
+// A transient enter error (EINTR/EAGAIN/EBUSY) or a partial submit is
+// retried with backoff: the kernel may have accepted only part of the
+// batch, and dropping the rest would surface spurious EIOs to the data
+// path. Only a hard failure, the 5 s deadline, or a Close drops the
+// unsubmitted SQEs with an error callback: the kernel never referenced
+// those slots, so the completion loop cannot complete them and
+// reclaiming them here is race-free.
 func (r *uring) kick(n int, batch []uint32) {
 	if n == 0 {
 		return
 	}
 	r.producerMu.Lock()
-	headBefore := atomic.LoadUint32(r.sqHead)
-	_, err := uringEnter(uintptr(r.ringFd), uint32(n), 0, false)
-	consumed := int(atomic.LoadUint32(r.sqHead) - headBefore)
+	accepted := 0
+	var err error
+	backoff := 50 * time.Microsecond
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		toSubmit := n - accepted
+		headBefore := atomic.LoadUint32(r.sqHead)
+		_, err = enterFn(uintptr(r.ringFd), uint32(toSubmit), 0, false)
+		accepted += int(atomic.LoadUint32(r.sqHead) - headBefore)
+		if accepted >= n {
+			err = nil
+			break
+		}
+		if r.closed.Load() {
+			break
+		}
+		retryable := err == nil ||
+			errors.Is(err, syscall.EINTR) ||
+			errors.Is(err, syscall.EAGAIN) ||
+			errors.Is(err, syscall.EBUSY)
+		if !retryable || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(backoff)
+		if backoff < 2*time.Millisecond {
+			backoff *= 2
+		}
+	}
+	consumed := accepted
 	if consumed < 0 || consumed > n {
 		consumed = 0 // cannot happen without SQPOLL; be safe
 	}
@@ -485,14 +524,25 @@ func (r *uring) completionLoop() {
 		if r.closed.Load() && r.outstanding.Load() <= 0 {
 			return // every enqueued op was completed or reclaimed by kick
 		}
-		if _, err := uringEnter(uintptr(r.ringFd), 0, 1, true); err != nil {
-			if errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) {
+		if _, err := enterFn(uintptr(r.ringFd), 0, 1, true); err != nil {
+			if errors.Is(err, syscall.EINTR) || errors.Is(err, syscall.EAGAIN) ||
+				errors.Is(err, syscall.EBUSY) {
 				continue
 			}
 			if r.closed.Load() {
 				return
 			}
-			return
+			// A persistent enter fault (e.g. a wedged io_uring fd) must
+			// not silently kill the completion loop: in-flight ops would
+			// never complete and the data path would hang. Log (rate-
+			// limited) and keep polling; the CQ drain above still makes
+			// progress on whatever the kernel did post.
+			if now := time.Now().UnixNano(); now-r.lastEnterLog.Load() >= int64(time.Second) {
+				r.lastEnterLog.Store(now)
+				Logf("iouring: enter(getevents) failed: %v", err)
+			}
+			time.Sleep(time.Millisecond)
+			continue
 		}
 	}
 }
@@ -744,7 +794,7 @@ func (r *uring) wake() {
 // overwrite an unpublished SQE.
 func (r *uring) wakeLocked() {
 	if head, tail := atomic.LoadUint32(r.sqHead), atomic.LoadUint32(r.sqTail); tail != head {
-		uringEnter(uintptr(r.ringFd), tail-head, 0, false)
+		enterFn(uintptr(r.ringFd), tail-head, 0, false)
 	}
 	if r.outstanding.Load() > 0 {
 		return // an in-flight op's CQE will wake the loop
@@ -753,5 +803,5 @@ func (r *uring) wakeLocked() {
 	idx := tail & atomic.LoadUint32(r.sqMask)
 	r.fillSqe(idx, opNop, -1, -1, -1, nil, 0, wakeSentinel)
 	atomic.StoreUint32(r.sqTail, tail+1)
-	uringEnter(uintptr(r.ringFd), 1, 0, false)
+	enterFn(uintptr(r.ringFd), 1, 0, false)
 }
