@@ -1,0 +1,28 @@
+
+### budget M
+job                                         ours-nbd                        ours-vduse                          vit3-nbd                          vit8-nbd
+                      IOPS|MBps  p99us  cores  /core    IOPS|MBps  p99us  cores  /core    IOPS|MBps  p99us  cores  /core    IOPS|MBps  p99us  cores  /core
+randread4k-qd1          1410!     602   0.40     3533      1264!     963   0.42     2998      1687!     408   0.27     6267      1354!     428   0.24     5689
+randread4k-qd128       51298     3490   5.91     8678    121978     3031   9.78    12471    107403     1778   2.60    41362     75848     2572   3.72    20391
+randwrite4k-qd1         2988      537   1.95     1535      3003!     791   1.86     1613      1856!    1335   1.15     1608      1521     1171   1.10     1388
+randwrite4k-qd128      35080     6586   9.60     3655     45798     5734  11.67     3924     19881!    9896   2.48     8008     28597!    9110   6.64     4304
+read1m-qd16              720    46399   4.18      172       503   200278   4.66      108       570    41157   1.52      374       639    39584   1.86      345
+write1m-qd16             287!   65798   4.87       59       271!  198181   9.42       29       170! 5066719   0.97      175       145! 3170894   1.85       78
+ours-nbd: mem_peak=964096000
+ours-vduse: mem_peak=1633513472
+vit3-nbd: mem_peak=546025472
+vit8-nbd: mem_peak=368975872
+
+### budget S
+job                                         ours-nbd                        ours-vduse
+                      IOPS|MBps  p99us  cores  /core    IOPS|MBps  p99us  cores  /core
+randread4k-qd1          1572!     602   0.44     3565      1840!     905   0.51     3616
+randread4k-qd128       44685     3555   3.80    11745     96458     3719   4.89    19722
+randwrite4k-qd1         2812      561   1.95     1444      3210!     774   1.99     1612
+randwrite4k-qd128      28603     7635   5.40     5300     30341     8094   5.81     5218
+read1m-qd16              870    38011   3.76      232       575   200278   3.46      166
+write1m-qd16             266!  135266   4.08       65       254!  202375   5.13       50
+ours-nbd: mem_peak=967417856
+ours-vduse: mem_peak=1891622912
+
+'!' = spread between the 3 repetitions > 20%; 1m jobs are MB/s; cores = slice CPU / wall time.

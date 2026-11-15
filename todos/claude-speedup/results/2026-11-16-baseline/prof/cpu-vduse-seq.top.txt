@@ -1,0 +1,49 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: cpu
+Time: 2026-11-16 02:01:45 MSK
+Duration: 15s, Total samples = 63.59s (423.92%)
+Showing nodes accounting for 59.74s, 93.95% of 63.59s total
+Dropped 473 nodes (cum <= 0.32s)
+Showing top 40 nodes out of 66
+      flat  flat%   sum%        cum   cum%
+    42.79s 67.29% 67.29%     42.79s 67.29%  internal/runtime/syscall/linux.Syscall6
+    10.85s 17.06% 84.35%     10.85s 17.06%  runtime.memmove
+     4.76s  7.49% 91.84%      4.76s  7.49%  runtime.memclrNoHeapPointers
+     0.49s  0.77% 92.61%      0.49s  0.77%  runtime.futex
+     0.11s  0.17% 92.78%      0.59s  0.93%  runtime.stealWork
+     0.09s  0.14% 92.92%      0.82s  1.29%  runtime.netpoll
+     0.08s  0.13% 93.05%     15.32s 24.09%  bufio.(*Reader).Read
+     0.08s  0.13% 93.18%      2.10s  3.30%  runtime.findRunnable
+     0.05s 0.079% 93.25%     13.95s 21.94%  github.com/unistack-org/storage/pkg/vduse.(*Device).execIO
+     0.05s 0.079% 93.33%     42.10s 66.21%  syscall.RawSyscall6
+     0.04s 0.063% 93.40%      0.69s  1.09%  github.com/unistack-org/storage/pkg/client.(*Volume).readChunk
+     0.04s 0.063% 93.46%      2.33s  3.66%  runtime.mcall
+     0.03s 0.047% 93.51%      5.19s  8.16%  runtime.mallocgc
+     0.03s 0.047% 93.55%      0.51s   0.8%  runtime.markroot
+     0.03s 0.047% 93.60%      0.33s  0.52%  runtime.notesleep
+     0.03s 0.047% 93.65%      2.20s  3.46%  runtime.schedule
+     0.02s 0.031% 93.68%     15.41s 24.23%  github.com/unistack-org/storage/pkg/sdsnet.(*Conn).BatchEach
+     0.02s 0.031% 93.71%     20.76s 32.65%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).replyRW
+     0.01s 0.016% 93.73%      1.77s  2.78%  bufio.(*Writer).Flush
+     0.01s 0.016% 93.74%     20.73s 32.60%  bufio.(*Writer).Write
+     0.01s 0.016% 93.76%     15.43s 24.26%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).BatchEach
+     0.01s 0.016% 93.77%     13.96s 21.95%  github.com/unistack-org/storage/pkg/vduse.(*Device).execWith
+     0.01s 0.016% 93.79%     14.27s 22.44%  internal/poll.(*FD).Read
+     0.01s 0.016% 93.80%     14.19s 22.31%  net.(*conn).Read
+     0.01s 0.016% 93.82%     14.18s 22.30%  net.(*netFD).Read
+     0.01s 0.016% 93.84%     19.32s 30.38%  net.(*netFD).Write
+     0.01s 0.016% 93.85%      0.74s  1.16%  runtime.gcDrain
+     0.01s 0.016% 93.87%      2.13s  3.35%  runtime.park_m
+     0.01s 0.016% 93.88%      0.36s  0.57%  runtime.stopm
+     0.01s 0.016% 93.90%     14.16s 22.27%  syscall.Read (inline)
+     0.01s 0.016% 93.91%     33.49s 52.67%  syscall.Syscall
+     0.01s 0.016% 93.93%     14.15s 22.25%  syscall.read
+     0.01s 0.016% 93.95%     19.30s 30.35%  syscall.write
+         0     0% 93.95%      0.69s  1.09%  github.com/unistack-org/storage/pkg/client.(*Volume).ReadAt
+         0     0% 93.95%     15.45s 24.30%  github.com/unistack-org/storage/pkg/client.(*Volume).batchWorker
+         0     0% 93.95%     15.43s 24.26%  github.com/unistack-org/storage/pkg/client.(*Volume).dispatch
+         0     0% 93.95%      8.62s 13.56%  github.com/unistack-org/storage/pkg/iouring.(*uring).kick
+         0     0% 93.95%      8.65s 13.60%  github.com/unistack-org/storage/pkg/iouring.(*uring).submitLoop
+         0     0% 93.95%      8.65s 13.60%  github.com/unistack-org/storage/pkg/iouring.newPinned.func1
+         0     0% 93.95%      8.74s 13.74%  github.com/unistack-org/storage/pkg/iouring.uringEnter

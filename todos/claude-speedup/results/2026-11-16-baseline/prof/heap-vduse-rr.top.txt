@@ -1,0 +1,32 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: inuse_space
+Time: 2026-11-16 02:01:20 MSK
+Showing nodes accounting for 30746.63kB, 100% of 30746.63kB total
+Showing top 25 nodes out of 64
+      flat  flat%   sum%        cum   cum%
+ 6510.94kB 21.18% 21.18%  6510.94kB 21.18%  github.com/unistack-org/storage/pkg/sdsnet.(*connRW).readBuf (inline)
+ 6365.30kB 20.70% 41.88%  6365.30kB 20.70%  bufio.NewReaderSize (inline)
+ 5207.97kB 16.94% 58.82%  5207.97kB 16.94%  bufio.NewWriterSize (inline)
+    3591kB 11.68% 70.50%     3591kB 11.68%  runtime.mallocgc
+ 2074.12kB  6.75% 77.24%  2074.12kB  6.75%  runtime/pprof.(*profMap).lookup
+ 1184.27kB  3.85% 81.09%  1184.27kB  3.85%  github.com/unistack-org/storage/pkg/nbd.init
+ 1184.27kB  3.85% 84.95%  1184.27kB  3.85%  runtime/pprof.StartCPUProfile
+ 1024.11kB  3.33% 88.28%  1024.11kB  3.33%  github.com/unistack-org/storage/pkg/vduse.(*queueState).startWorkers.func1
+  528.17kB  1.72% 89.99%   528.17kB  1.72%  github.com/unistack-org/storage/pkg/iouring.newPinned
+  516.01kB  1.68% 91.67%     7539kB 24.52%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).handleBatch
+  512.28kB  1.67% 93.34%   512.28kB  1.67%  net/http/pprof.map.init.1
+  512.05kB  1.67% 95.00%  7022.99kB 22.84%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).flushBatchReads
+  512.05kB  1.67% 96.67%   512.05kB  1.67%  internal/sync.runtime_SemacquireMutex
+  512.05kB  1.67% 98.33%   512.05kB  1.67%  time.NewTicker
+  512.02kB  1.67%   100%   512.02kB  1.67%  fmt.Sprintf
+         0     0%   100%  5207.97kB 16.94%  github.com/unistack-org/storage/pkg/client.(*Volume).batchWorker
+         0     0%   100%  5207.97kB 16.94%  github.com/unistack-org/storage/pkg/client.(*Volume).dispatch
+         0     0%   100%   512.05kB  1.67%  github.com/unistack-org/storage/pkg/iouring.(*uring).SubmitSingle
+         0     0%   100%   528.17kB  1.72%  github.com/unistack-org/storage/pkg/iouring.NewPinned (inline)
+         0     0%   100%   512.05kB  1.67%  github.com/unistack-org/storage/pkg/meta.(*DirStore).poll
+         0     0%   100%   528.17kB  1.72%  github.com/unistack-org/storage/pkg/osd.(*Daemon).Run
+         0     0%   100%   512.05kB  1.67%  github.com/unistack-org/storage/pkg/osd.(*objectBackend).ReadAt
+         0     0%   100%  5207.97kB 16.94%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).BatchEach
+         0     0%   100%  5207.97kB 16.94%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Get
+         0     0%   100%  5207.97kB 16.94%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).dial

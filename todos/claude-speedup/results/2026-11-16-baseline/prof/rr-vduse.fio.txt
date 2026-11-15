@@ -1,0 +1,33 @@
+rr-vduse: (g=0): rw=randread, bs=(R) 4096B-4096B, (W) 4096B-4096B, (T) 4096B-4096B, ioengine=libaio, iodepth=32
+...
+fio-3.40
+Starting 4 processes
+
+rr-vduse: (groupid=0, jobs=4): err= 0: pid=362947: Mon Nov 16 02:01:35 2026
+  read: IOPS=120k, BW=470MiB/s (493MB/s)(18.4GiB/40001msec)
+    slat (usec): min=3, max=48503, avg=19.97, stdev=108.70
+    clat (usec): min=159, max=97328, avg=1043.22, stdev=1224.56
+     lat (usec): min=172, max=97332, avg=1063.19, stdev=1234.18
+    clat percentiles (usec):
+     |  1.00th=[  375],  5.00th=[  482], 10.00th=[  553], 20.00th=[  660],
+     | 30.00th=[  742], 40.00th=[  816], 50.00th=[  898], 60.00th=[  988],
+     | 70.00th=[ 1090], 80.00th=[ 1254], 90.00th=[ 1582], 95.00th=[ 1975],
+     | 99.00th=[ 3326], 99.50th=[ 3949], 99.90th=[ 8225], 99.95th=[14484],
+     | 99.99th=[63701]
+   bw (  KiB/s): min=317648, max=524994, per=100.00%, avg=482406.52, stdev=9239.97, samples=316
+   iops        : min=79412, max=131248, avg=120601.37, stdev=2310.00, samples=316
+  lat (usec)   : 250=0.02%, 500=6.18%, 750=25.06%, 1000=30.43%
+  lat (msec)   : 2=33.55%, 4=4.28%, 10=0.42%, 20=0.02%, 50=0.02%
+  lat (msec)   : 100=0.02%
+  cpu          : usr=3.20%, sys=59.68%, ctx=512077, majf=0, minf=279
+  IO depths    : 1=0.1%, 2=0.1%, 4=0.1%, 8=0.1%, 16=0.1%, 32=100.0%, >=64=0.0%
+     submit    : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.0%, 64=0.0%, >=64=0.0%
+     complete  : 0=0.0%, 4=100.0%, 8=0.0%, 16=0.0%, 32=0.1%, 64=0.0%, >=64=0.0%
+     issued rwts: total=4813120,0,0,0 short=0,0,0,0 dropped=0,0,0,0
+     latency   : target=0, window=0, percentile=100.00%, depth=32
+
+Run status group 0 (all jobs):
+   READ: bw=470MiB/s (493MB/s), 470MiB/s-470MiB/s (493MB/s-493MB/s), io=18.4GiB (19.7GB), run=40001-40001msec
+
+Disk stats (read/write):
+  vda: ios=4801654/0, sectors=38413232/0, merge=0/0, ticks=4522370/0, in_queue=4522370, util=100.00%

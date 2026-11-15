@@ -1,0 +1,54 @@
+#!/bin/bash
+# ours.sh up nbd|vduse | down nbd|vduse — unistord inside bench-ours.slice.
+# Same data set as every previous bench run (/mnt/sdsdata/bench: 3 OSDs,
+# rep 3, 64 PGs, volume vol0); O_DIRECT + io_uring, as tuned this session.
+. "$(dirname "$0")/common.sh"
+SLICE=bench-ours.slice
+BIN=/usr/local/bin/unistord-cmp
+CTL=/usr/local/bin/unistorctl-cmp
+QUEUES=${QUEUES:-4}
+EXTRA=${EXTRA:-}          # extra unistord flags for the step under test
+NBDCONNS=${NBDCONNS:-1}     # nbd-client -C (kernel NBD sockets)
+
+up() {
+  local mode=$1
+  slice_setup $SLICE
+  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES)"
+  sudo -n systemd-run --quiet --slice=$SLICE --unit=bench-ours-d \
+    --working-directory=/mnt/sdsdata/bench -p KillSignal=SIGTERM -p TimeoutStopSec=60 \
+    -E GOMAXPROCS=$NCPU \
+    $BIN -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 \
+    -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues $QUEUES \
+    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 $EXTRA
+  for i in $(seq 1 60); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:6061/debug/pprof/ && break; sleep 1; done
+  check_affinity bench-ours-d | tee $RES/ours-affinity-$mode.txt
+  if [ "$mode" = vduse ]; then
+    sudo -n vdpa dev add name sds-vol2 mgmtdev vduse
+    for i in $(seq 1 30); do [ -b /dev/vda ] && break; sleep 1; done
+    [ -b /dev/vda ] || { log "ours: /dev/vda not up"; return 1; }
+    ls /sys/block/vda/mq/ | wc -l | xargs echo "vda hw queues:" | tee -a $RES/ours-affinity-$mode.txt
+  else
+    $CTL export create vol0 -type nbd 2>&1 | tee $RES/ours-export.txt
+    sudo -n nbd-client 127.0.0.1 10809 /dev/nbd0 -N vol0 -C $NBDCONNS 2>&1 | tail -2
+    for i in $(seq 1 20); do [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 1; done
+    [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] || { log "ours: /dev/nbd0 not up"; return 1; }
+  fi
+}
+
+down() {
+  local mode=$1
+  log "ours: down ($mode)"
+  if [ "$mode" = vduse ]; then
+    sudo -n timeout 60 vdpa dev del sds-vol2 || log "ours: vdpa dev del failed/timed out"
+  else
+    sudo -n nbd-client -d /dev/nbd0 2>/dev/null || true
+    $CTL export rm vol0 >/dev/null 2>&1 || true
+  fi
+  sudo -n systemctl stop bench-ours-d 2>/dev/null
+  sudo -n systemctl reset-failed bench-ours-d 2>/dev/null
+  sudo -n systemctl stop $SLICE 2>/dev/null
+  sudo -n journalctl -u bench-ours-d --no-pager --since "-3h" 2>/dev/null \
+    | grep -vE "connected export" | tail -40 > $RES/ours-journal-$mode.txt
+}
+
+"$@"

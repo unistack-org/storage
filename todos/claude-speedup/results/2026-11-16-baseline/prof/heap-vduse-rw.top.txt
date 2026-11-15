@@ -1,0 +1,33 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: inuse_space
+Time: 2026-11-16 02:02:41 MSK
+Showing nodes accounting for 535.35MB, 98.00% of 546.26MB total
+Dropped 52 nodes (cum <= 2.73MB)
+Showing top 25 nodes out of 31
+      flat  flat%   sum%        cum   cum%
+  185.35MB 33.93% 33.93%   185.35MB 33.93%  bufio.NewWriterSize (inline)
+  184.22MB 33.72% 67.66%   184.22MB 33.72%  bufio.NewReaderSize (inline)
+   84.53MB 15.47% 83.13%    84.53MB 15.47%  github.com/unistack-org/storage/pkg/sdsnet.(*connRW).readBuf (inline)
+   75.73MB 13.86% 96.99%    77.24MB 14.14%  github.com/unistack-org/storage/pkg/vduse.(*Device).execIO
+    4.01MB  0.73% 97.73%     4.01MB  0.73%  runtime.mallocgc
+       1MB  0.18% 97.91%    78.24MB 14.32%  github.com/unistack-org/storage/pkg/vduse.(*queueState).startWorkers.func1
+    0.50MB 0.092% 98.00%    85.03MB 15.57%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).handleBatch
+         0     0% 98.00%     5.59MB  1.02%  github.com/unistack-org/storage/pkg/client.(*Volume).batchWorker
+         0     0% 98.00%     5.59MB  1.02%  github.com/unistack-org/storage/pkg/client.(*Volume).dispatch
+         0     0% 98.00%   173.92MB 31.84%  github.com/unistack-org/storage/pkg/client.(*Volume).quorumWrite.func1
+         0     0% 98.00%   172.92MB 31.66%  github.com/unistack-org/storage/pkg/client.(*Volume).replicaWrite
+         0     0% 98.00%     5.09MB  0.93%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).BatchEach
+         0     0% 98.00%   172.92MB 31.66%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Do
+         0     0% 98.00%   178.01MB 32.59%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Get
+         0     0% 98.00%   172.92MB 31.66%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Write (inline)
+         0     0% 98.00%   178.01MB 32.59%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).dial
+         0     0% 98.00%   279.11MB 51.09%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeConn
+         0     0% 98.00%    84.53MB 15.47%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).flushBatchReads
+         0     0% 98.00%   279.11MB 51.09%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).handle
+         0     0% 98.00%    84.53MB 15.47%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).runBatchReads
+         0     0% 98.00%   178.01MB 32.59%  github.com/unistack-org/storage/pkg/sdsnet.NewConn
+         0     0% 98.00%    77.24MB 14.14%  github.com/unistack-org/storage/pkg/vduse.(*Device).execJob
+         0     0% 98.00%    75.73MB 13.86%  github.com/unistack-org/storage/pkg/vduse.(*Device).execRead
+         0     0% 98.00%    77.24MB 14.14%  github.com/unistack-org/storage/pkg/vduse.(*Device).execWith
+         0     0% 98.00%     3.51MB  0.64%  runtime.allocm

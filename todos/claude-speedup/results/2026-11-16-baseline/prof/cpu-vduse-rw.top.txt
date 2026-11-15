@@ -1,0 +1,49 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: cpu
+Time: 2026-11-16 02:02:26 MSK
+Duration: 15s, Total samples = 138.49s (923.17%)
+Showing nodes accounting for 101.81s, 73.51% of 138.49s total
+Dropped 545 nodes (cum <= 0.69s)
+Showing top 40 nodes out of 155
+      flat  flat%   sum%        cum   cum%
+    64.35s 46.47% 46.47%     64.35s 46.47%  internal/runtime/syscall/linux.Syscall6
+     8.79s  6.35% 52.81%      8.79s  6.35%  runtime.memmove
+     1.61s  1.16% 53.98%      2.33s  1.68%  runtime.lock2
+     1.40s  1.01% 54.99%     40.82s 29.48%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).handle
+     1.39s  1.00% 55.99%     33.73s 24.36%  bufio.(*Reader).Read
+     1.23s  0.89% 56.88%      2.38s  1.72%  runtime.pcvalue
+     1.15s  0.83% 57.71%      1.16s  0.84%  runtime.gopark
+     1.08s  0.78% 58.49%      1.08s  0.78%  runtime.futex
+     0.99s  0.71% 59.20%      2.27s  1.64%  runtime.chanrecv
+     0.97s   0.7% 59.90%      1.24s   0.9%  internal/sync.(*Mutex).Unlock (inline)
+     0.94s  0.68% 60.58%      1.39s  1.00%  runtime.casgstatus
+     0.89s  0.64% 61.22%      1.04s  0.75%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Get
+     0.87s  0.63% 61.85%     13.07s  9.44%  runtime.schedule
+     0.85s  0.61% 62.47%      0.85s  0.61%  runtime.nanotime (inline)
+     0.85s  0.61% 63.08%      5.64s  4.07%  runtime.netpoll
+     0.84s  0.61% 63.69%      5.30s  3.83%  github.com/unistack-org/storage/pkg/store.(*Store).ringIO
+     0.83s   0.6% 64.29%     30.23s 21.83%  internal/poll.(*FD).Read
+     0.82s  0.59% 64.88%      1.85s  1.34%  internal/poll.runtime_pollSetDeadline
+     0.79s  0.57% 65.45%      0.79s  0.57%  time.runtimeNow
+     0.75s  0.54% 65.99%      0.94s  0.68%  runtime.unlock2
+     0.72s  0.52% 66.51%      0.72s  0.52%  runtime.procyieldAsm
+     0.69s   0.5% 67.01%     40.94s 29.56%  github.com/unistack-org/storage/pkg/sdsnet.(*Conn).do
+     0.69s   0.5% 67.51%      0.89s  0.64%  runtime.step
+     0.67s  0.48% 67.99%      0.76s  0.55%  runtime.findfunc
+     0.63s  0.45% 68.45%      7.90s  5.70%  github.com/unistack-org/storage/pkg/store.(*Store).WriteAt
+     0.60s  0.43% 68.88%      0.76s  0.55%  runtime.exitsyscall
+     0.59s  0.43% 69.30%      0.86s  0.62%  runtime.runqgrab
+     0.56s   0.4% 69.71%     46.41s 33.51%  github.com/unistack-org/storage/pkg/client.(*Volume).quorumWrite.func1
+     0.54s  0.39% 70.10%      8.47s  6.12%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).dispatchMut
+     0.52s  0.38% 70.47%      1.68s  1.21%  runtime.(*stkframe).getStackMap
+     0.52s  0.38% 70.85%      2.58s  1.86%  runtime.chansend
+     0.48s  0.35% 71.20%      7.16s  5.17%  github.com/unistack-org/storage/pkg/client.(*Volume).quorumWrite
+     0.47s  0.34% 71.54%     10.76s  7.77%  runtime.findRunnable
+     0.44s  0.32% 71.85%      1.79s  1.29%  runtime.semacquire1
+     0.42s   0.3% 72.16%      1.91s  1.38%  runtime.(*unwinder).resolveInternal
+     0.41s   0.3% 72.45%      3.48s  2.51%  github.com/unistack-org/storage/pkg/iouring.(*uring).completionLoop
+     0.37s  0.27% 72.72%     34.10s 24.62%  io.ReadAtLeast
+     0.37s  0.27% 72.99%      1.23s  0.89%  runtime.execute
+     0.37s  0.27% 73.25%     60.14s 43.43%  syscall.RawSyscall6
+     0.36s  0.26% 73.51%      1.55s  1.12%  github.com/unistack-org/storage/pkg/iouring.(*uring).ringSubmit

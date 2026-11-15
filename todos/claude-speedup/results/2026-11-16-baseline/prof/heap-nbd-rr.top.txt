@@ -1,0 +1,32 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: inuse_space
+Time: 2026-11-16 02:00:38 MSK
+Showing nodes accounting for 22965.23kB, 100% of 22965.23kB total
+Showing top 25 nodes out of 80
+      flat  flat%   sum%        cum   cum%
+ 5786.64kB 25.20% 25.20%  5786.64kB 25.20%  bufio.NewWriterSize (inline)
+ 3590.24kB 15.63% 40.83%  3590.24kB 15.63%  runtime.mallocgc
+ 3471.98kB 15.12% 55.95%  3471.98kB 15.12%  bufio.NewReaderSize (inline)
+ 2727.55kB 11.88% 67.83%  2727.55kB 11.88%  github.com/unistack-org/storage/pkg/sdsnet.(*connRW).readBuf
+ 1184.27kB  5.16% 72.98%  1184.27kB  5.16%  github.com/unistack-org/storage/pkg/nbd.init
+ 1064.52kB  4.64% 77.62%  1064.52kB  4.64%  github.com/unistack-org/storage/pkg/store.(*Store).Load
+ 1032.02kB  4.49% 82.11%  1032.02kB  4.49%  runtime/pprof.(*profMap).lookup
+  521.05kB  2.27% 84.38%   521.05kB  2.27%  github.com/unistack-org/storage/pkg/iouring.(*uring).RegisterFile
+     514kB  2.24% 86.62%      514kB  2.24%  github.com/unistack-org/storage/pkg/nbd.(*connState).getReqBuf
+  512.62kB  2.23% 88.85%   512.62kB  2.23%  os.readFileContents
+  512.20kB  2.23% 91.08%   512.20kB  2.23%  github.com/unistack-org/storage/pkg/client.(*Cluster).Registry
+  512.05kB  2.23% 93.31%   512.05kB  2.23%  github.com/unistack-org/storage/pkg/vduse.(*queueState).startWorkers.func1
+  512.03kB  2.23% 95.54%   512.03kB  2.23%  google.golang.org/protobuf/internal/filedesc.init
+  512.02kB  2.23% 97.77%   512.02kB  2.23%  net.init
+  512.02kB  2.23%   100%   512.02kB  2.23%  syscall.anyToSockaddr
+         0     0%   100%   512.20kB  2.23%  github.com/unistack-org/storage/pkg/client.(*Cluster).OpenVolume
+         0     0%   100%  1024.83kB  4.46%  github.com/unistack-org/storage/pkg/client.(*Cluster).Refresh
+         0     0%   100%   512.62kB  2.23%  github.com/unistack-org/storage/pkg/client.(*Volume).ReadAt
+         0     0%   100%  3471.98kB 15.12%  github.com/unistack-org/storage/pkg/client.(*Volume).batchWorker
+         0     0%   100%  3471.98kB 15.12%  github.com/unistack-org/storage/pkg/client.(*Volume).dispatch
+         0     0%   100%   512.62kB  2.23%  github.com/unistack-org/storage/pkg/client.(*Volume).readChunk
+         0     0%   100%   512.62kB  2.23%  github.com/unistack-org/storage/pkg/meta.(*DirStore).Get
+         0     0%   100%   512.62kB  2.23%  github.com/unistack-org/storage/pkg/meta.LatestMap
+         0     0%   100%   578.66kB  2.52%  github.com/unistack-org/storage/pkg/nbd.(*Server).acceptLoop.func1
+         0     0%   100%  1026.63kB  4.47%  github.com/unistack-org/storage/pkg/nbd.(*Server).dispatch.func1

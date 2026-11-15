@@ -1,0 +1,13 @@
+  cluster:
+    etcd: 1 / 1 up, 84 K database size
+    mon:  1 up, master localhost
+    osd:  4 / 4 up
+  
+  data:
+    raw:   0 B used, 15.9 G / 15.9 G available
+    state: 0 B clean
+    pools: 1 / 1 active
+    pgs:   64 active
+  
+  io:
+    client: 0 B/s rd, 0 op/s rd, 0 B/s wr, 0 op/s wr

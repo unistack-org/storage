@@ -1,0 +1,49 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: cpu
+Time: 2026-11-16 02:01:05 MSK
+Duration: 15s, Total samples = 148.74s (991.59%)
+Showing nodes accounting for 101.19s, 68.03% of 148.74s total
+Dropped 662 nodes (cum <= 0.74s)
+Showing top 40 nodes out of 169
+      flat  flat%   sum%        cum   cum%
+    54.69s 36.77% 36.77%     54.69s 36.77%  internal/runtime/syscall/linux.Syscall6
+     9.31s  6.26% 43.03%      9.31s  6.26%  runtime.memmove
+     2.85s  1.92% 44.94%      2.85s  1.92%  runtime.procyieldAsm
+     2.60s  1.75% 46.69%     11.43s  7.68%  runtime.lock2
+     2.18s  1.47% 48.16%      2.18s  1.47%  runtime.futex
+     1.96s  1.32% 49.48%      2.85s  1.92%  runtime.unlock2
+     1.84s  1.24% 50.71%      7.90s  5.31%  runtime.selectgo
+     1.76s  1.18% 51.90%      4.03s  2.71%  runtime.chanrecv
+     1.55s  1.04% 52.94%      2.20s  1.48%  runtime.runqgrab
+     1.41s  0.95% 53.89%      2.74s  1.84%  runtime.pcvalue
+     1.36s  0.91% 54.80%      1.36s  0.91%  runtime.nanotime (inline)
+     1.24s  0.83% 55.63%     10.39s  6.99%  runtime.chansend
+     1.20s  0.81% 56.44%      1.20s  0.81%  runtime.(*waitq).dequeue (inline)
+     1.17s  0.79% 57.23%      1.70s  1.14%  runtime.casgstatus
+     1.10s  0.74% 57.97%     12.94s  8.70%  runtime.findRunnable
+     1.08s  0.73% 58.69%     16.26s 10.93%  runtime.schedule
+     0.92s  0.62% 59.31%      0.94s  0.63%  runtime.gopark
+     0.85s  0.57% 59.88%     22.20s 14.93%  bufio.(*Reader).Read
+     0.84s  0.56% 60.45%      1.46s  0.98%  internal/sync.(*Mutex).Unlock (inline)
+     0.82s  0.55% 61.00%      1.01s  0.68%  runtime.step
+     0.72s  0.48% 61.48%      2.02s  1.36%  github.com/unistack-org/storage/pkg/vduse.(*SplitRing).PushUsed
+     0.72s  0.48% 61.97%      2.08s  1.40%  runtime.wakep
+     0.70s  0.47% 62.44%     18.19s 12.23%  github.com/unistack-org/storage/pkg/vduse.(*Device).execWith
+     0.69s  0.46% 62.90%      2.65s  1.78%  runtime.sellock
+     0.66s  0.44% 63.35%      4.63s  3.11%  runtime.netpoll
+     0.61s  0.41% 63.76%      3.02s  2.03%  runtime.send
+     0.60s   0.4% 64.16%     25.32s 17.02%  github.com/unistack-org/storage/pkg/sdsnet.(*Conn).BatchEach
+     0.60s   0.4% 64.56%     12.94s  8.70%  github.com/unistack-org/storage/pkg/store.(*Store).ringIO
+     0.56s  0.38% 64.94%      1.92s  1.29%  runtime.(*stkframe).getStackMap
+     0.51s  0.34% 65.28%      3.25s  2.19%  runtime.stealWork
+     0.50s  0.34% 65.62%      2.13s  1.43%  runtime.(*unwinder).resolveInternal
+     0.49s  0.33% 65.95%     15.61s 10.49%  github.com/unistack-org/storage/pkg/client.(*Volume).readChunk
+     0.45s   0.3% 66.25%     27.11s 18.23%  github.com/unistack-org/storage/pkg/client.(*Volume).dispatch
+     0.41s  0.28% 66.53%      1.41s  0.95%  runtime.execute
+     0.40s  0.27% 66.79%     17.69s 11.89%  internal/poll.(*FD).Read
+     0.39s  0.26% 67.06%     18.32s 12.32%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).flushBatchReads
+     0.39s  0.26% 67.32%      1.07s  0.72%  github.com/unistack-org/storage/pkg/vduse.(*IOTLB).EvictAll
+     0.36s  0.24% 67.56%      1.77s  1.19%  runtime.mallocgcSmallScanNoHeader
+     0.35s  0.24% 67.80%     14.09s  9.47%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).readInto
+     0.35s  0.24% 68.03%      2.60s  1.75%  runtime.adjustframe

@@ -1,0 +1,49 @@
+File: unistord-cmp
+Build ID: c01d84f73b118a32d2412e93888aa1239f4dcafa
+Type: cpu
+Time: 2026-11-16 02:00:23 MSK
+Duration: 15s, Total samples = 89.71s (598.03%)
+Showing nodes accounting for 64.85s, 72.29% of 89.71s total
+Dropped 586 nodes (cum <= 0.45s)
+Showing top 40 nodes out of 156
+      flat  flat%   sum%        cum   cum%
+    36.33s 40.50% 40.50%     36.33s 40.50%  internal/runtime/syscall/linux.Syscall6
+     3.47s  3.87% 44.37%      3.47s  3.87%  runtime.futex
+     2.59s  2.89% 47.25%      2.59s  2.89%  runtime.memmove
+     2.03s  2.26% 49.52%      2.03s  2.26%  runtime.procyieldAsm
+     1.84s  2.05% 51.57%      3.47s  3.87%  runtime.runqgrab
+     1.52s  1.69% 53.26%      1.52s  1.69%  runtime.usleep
+     1.39s  1.55% 54.81%      6.24s  6.96%  runtime.stealWork
+     1.22s  1.36% 56.17%      2.44s  2.72%  runtime.pcvalue
+     1.06s  1.18% 57.35%      1.31s  1.46%  runtime.step
+     1.02s  1.14% 58.49%      5.91s  6.59%  runtime.lock2
+     0.96s  1.07% 59.56%      0.96s  1.07%  runtime.nanotime (inline)
+     0.94s  1.05% 60.61%      2.94s  3.28%  runtime.selectgo
+     0.80s  0.89% 61.50%      1.19s  1.33%  runtime.unlock2
+     0.68s  0.76% 62.26%      0.99s  1.10%  runtime.casgstatus
+     0.65s  0.72% 62.98%      0.65s  0.72%  runtime.(*guintptr).cas (inline)
+     0.63s   0.7% 63.68%      0.72s   0.8%  runtime.exitsyscall
+     0.62s  0.69% 64.37%      2.06s  2.30%  runtime.(*stkframe).getStackMap
+     0.62s  0.69% 65.07%     18.39s 20.50%  runtime.findRunnable
+     0.57s  0.64% 65.70%      1.45s  1.62%  runtime.chanrecv
+     0.51s  0.57% 66.27%     20.09s 22.39%  runtime.schedule
+     0.47s  0.52% 66.79%      4.45s  4.96%  runtime.chansend
+     0.38s  0.42% 67.22%      4.02s  4.48%  runtime.netpoll
+     0.33s  0.37% 67.58%      2.69s  3.00%  runtime.adjustframe
+     0.32s  0.36% 67.94%     10.57s 11.78%  github.com/unistack-org/storage/pkg/sdsnet.(*Conn).BatchEach
+     0.31s  0.35% 68.29%     14.84s 16.54%  bufio.(*Reader).Read
+     0.31s  0.35% 68.63%      1.15s  1.28%  runtime.semacquire1
+     0.28s  0.31% 68.94%      5.16s  5.75%  github.com/unistack-org/storage/pkg/store.(*Store).ringIO
+     0.28s  0.31% 69.26%      1.56s  1.74%  runtime.(*unwinder).resolveInternal
+     0.27s   0.3% 69.56%     11.60s 12.93%  github.com/unistack-org/storage/pkg/client.(*Volume).dispatch
+     0.26s  0.29% 69.85%     15.41s 17.18%  github.com/unistack-org/storage/pkg/nbd.(*Server).dispatch.func1
+     0.25s  0.28% 70.13%     14.11s 15.73%  internal/poll.(*FD).Read
+     0.25s  0.28% 70.40%      0.81s   0.9%  runtime.wakep
+     0.24s  0.27% 70.67%      3.71s  4.14%  runtime.runqsteal
+     0.23s  0.26% 70.93%      9.16s 10.21%  github.com/unistack-org/storage/pkg/client.(*Volume).readChunk
+     0.22s  0.25% 71.17%      3.33s  3.71%  github.com/unistack-org/storage/pkg/iouring.(*uring).completionLoop
+     0.21s  0.23% 71.41%      1.17s  1.30%  runtime.(*timers).check
+     0.21s  0.23% 71.64%      0.75s  0.84%  runtime.funcMaxSPDelta
+     0.21s  0.23% 71.88%      0.74s  0.82%  runtime.runqput
+     0.19s  0.21% 72.09%      7.28s  8.12%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).flushBatchReads
+     0.18s   0.2% 72.29%     14.97s 16.69%  github.com/unistack-org/storage/pkg/nbd.(*Server).readWorker
