@@ -870,3 +870,86 @@ func TestPipelinedWritesFlushBarrier(t *testing.T) {
 		}
 	}
 }
+
+// goExportSimple negotiates OPT_GO without structured replies — what the
+// kernel nbd driver (nbd-client) does.
+func (cl *client) goExportSimple(t testing.TB, name string) {
+	t.Helper()
+	data := make([]byte, 4+len(name)+2)
+	binary.BigEndian.PutUint32(data[:4], uint32(len(name)))
+	copy(data[4:], name)
+	binary.BigEndian.PutUint16(data[4+len(name):], 0)
+	replies := cl.option(t, optGo, data)
+	cl.applyExportReplies(t, replies)
+}
+
+// TestPipelinedSimpleRepliesOutOfOrder: a client that did not negotiate
+// structured replies (the kernel nbd driver) is served by the pipelined
+// loop too — simple replies are matched by handle, so fast reads issued
+// after a slow one come back first instead of queueing behind it (the
+// serial loop held a kernel-nbd client at queue depth 1).
+func TestPipelinedSimpleRepliesOutOfOrder(t *testing.T) {
+	dir := t.TempDir()
+	fb, err := NewFileBackend(filepath.Join(dir, "vol0.img"), 1<<20)
+	if err != nil {
+		t.Fatalf("backend: %v", err)
+	}
+	t.Cleanup(func() { fb.Close() })
+	b := &delayBackend{Backend: fb, slowOffset: 4096, slowDelay: 150 * time.Millisecond}
+	srv := NewServer([]*Export{{Name: "vol0", Backend: b}}, ServerOptions{})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { srv.Close() })
+	cl := newClient(t, ln.Addr().String())
+	cl.goExportSimple(t, "vol0")
+	if cl.structured {
+		t.Fatal("test setup: structured replies negotiated")
+	}
+	for i := 0; i < 8; i++ {
+		data := make([]byte, 4096)
+		for j := range data {
+			data[j] = byte(i + 1)
+		}
+		if e := cl.write(t, uint64(i)*4096, data); e != 0 {
+			t.Fatalf("write %d: err %d", i, e)
+		}
+	}
+	slow := cl.request(t, CmdRead, 0, 4096, 4096, nil)
+	want := map[uint64]byte{slow: 2}
+	for _, i := range []int{0, 2, 3, 4, 5, 6, 7} {
+		want[cl.request(t, CmdRead, 0, uint64(i)*4096, 4096, nil)] = byte(i + 1)
+	}
+	var first uint64
+	total := len(want)
+	for k := 0; k < total; k++ {
+		r := cl.readSimpleReply(t)
+		if r.err != 0 {
+			t.Fatalf("reply %d: err %d", r.handle, r.err)
+		}
+		exp, ok := want[r.handle]
+		if !ok {
+			t.Fatalf("unexpected or duplicate handle %d", r.handle)
+		}
+		delete(want, r.handle)
+		data := make([]byte, 4096)
+		if err := cl.br.ReadFull(data); err != nil {
+			t.Fatalf("payload: %v", err)
+		}
+		if data[0] != exp || data[4095] != exp {
+			t.Fatalf("handle %d: data %d want %d", r.handle, data[0], exp)
+		}
+		if k == 0 {
+			first = r.handle
+		}
+	}
+	if first == slow {
+		t.Fatal("server serialised simple replies: the slow read answered first")
+	}
+	// Flush is still a barrier and the stream is still in sync.
+	if e := cl.flush(t); e != 0 {
+		t.Fatalf("flush: %d", e)
+	}
+}

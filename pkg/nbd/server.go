@@ -50,11 +50,16 @@ type ServerOptions struct {
 	EnableTrim        bool
 	EnableWriteZeroes bool
 	// MaxReadWorkers bounds how many backend operations (reads, writes,
-	// trims, zeroes) may run concurrently per connection when structured
-	// replies are negotiated. Structured replies let the server answer
-	// requests out of order, so a slow read no longer blocks the next
+	// trims, zeroes) may run concurrently per connection. Replies are
+	// matched by handle (structured or simple), so the server answers
+	// requests out of order and a slow read no longer blocks the next
 	// request on the same connection. Zero means the default (32).
 	MaxReadWorkers int
+	// SerialSimpleReplies keeps clients that did not negotiate
+	// structured replies on the legacy one-request-at-a-time loop
+	// (escape hatch for a client that assumes in-order simple replies;
+	// the kernel nbd driver does not).
+	SerialSimpleReplies bool
 	// TLSServerConfig enables NBD_OPT_START_TLS: when set, clients may
 	// upgrade the connection to TLS during option negotiation. Nil
 	// (default) replies NBD_REP_ERR_POLICY to START_TLS. The daemon
@@ -462,10 +467,14 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 	s.logf("nbd: %s transmitting export (size=%d)", conn.RemoteAddr(), cs.size.Load())
 	var err error
-	if cs.structured {
-		// Structured replies allow replying out of order, so use the
-		// pipelined transmission loop: backend work runs on worker
-		// goroutines instead of serialising behind each request.
+	if cs.structured || !s.opts.SerialSimpleReplies {
+		// Replies are matched by handle in both reply modes — the NBD
+		// spec allows simple replies out of order too, and the kernel
+		// nbd driver (simple replies only) tags them per request — so
+		// use the pipelined transmission loop: backend work runs on
+		// worker goroutines instead of serialising behind each request.
+		// The serial loop left a kernel-nbd client at queue depth 1
+		// (QD128 fio: ~1.4k IOPS, every request queued behind the last).
 		cs.workers = s.opts.MaxReadWorkers
 		if cs.workers <= 0 {
 			cs.workers = defaultReadWorkers
@@ -1298,9 +1307,14 @@ func (s *Server) replyPipelinedReply(cs *connState, handle uint64, code uint32, 
 		return cs.wErr
 	}
 	var err error
-	if code == ErrOK {
+	switch {
+	case !cs.structured:
+		if err = writeSimpleReply(cs.bw, handle, code); err == nil {
+			err = cs.bw.Flush()
+		}
+	case code == ErrOK:
 		err = s.replyStructuredDone(cs, handle)
-	} else {
+	default:
 		err = s.replyStructuredError(cs, handle, code, msg)
 	}
 	if err != nil && cs.wErr == nil {
@@ -1320,6 +1334,16 @@ func (cs *connState) writeStructuredReply(handle uint64, code uint32, msg string
 	}
 	var err error
 	switch {
+	case !cs.structured:
+		// Simple reply (the pipelined loop also serves clients that did
+		// not negotiate structured replies, e.g. the kernel nbd driver):
+		// header, then the READ payload on success. On error no payload
+		// follows (NBD spec: the server MUST NOT send any for a failed
+		// request it does not disconnect on).
+		err = writeSimpleReply(cs.bw, handle, code)
+		if err == nil && code == ErrOK && len(data) > 0 {
+			_, err = cs.bw.Write(data)
+		}
 	case code != ErrOK:
 		err = writeStructuredErrorChunk(cs.bw, handle, code, msg)
 	case len(data) > 0:
@@ -1353,6 +1377,17 @@ func (cs *connState) writeStructuredReply(handle uint64, code uint32, msg string
 	if err != nil && cs.wErr == nil {
 		cs.wErr = err
 	}
+	return err
+}
+
+// writeSimpleReply writes a simple reply header (magic, error, handle)
+// without flushing, on a stack buffer.
+func writeSimpleReply(w io.Writer, handle uint64, code uint32) error {
+	var b [16]byte
+	binary.BigEndian.PutUint32(b[:4], simpleReplyMagic)
+	binary.BigEndian.PutUint32(b[4:8], code)
+	binary.BigEndian.PutUint64(b[8:16], handle)
+	_, err := w.Write(b[:])
 	return err
 }
 
