@@ -44,6 +44,7 @@ import (
 	"github.com/unistack-org/storage/internal/buildinfo"
 	"github.com/unistack-org/storage/pkg/client"
 	"github.com/unistack-org/storage/pkg/cpu"
+	"github.com/unistack-org/storage/pkg/iouring"
 	"github.com/unistack-org/storage/pkg/meta"
 	"github.com/unistack-org/storage/pkg/nbd"
 	"github.com/unistack-org/storage/pkg/osd"
@@ -176,7 +177,7 @@ func main() {
 	vduseReadAheadWindow := flag.Int("vduse-readahead-window", 0, "with -vduse-readahead: prefetch window bytes per queue (default 262144 = 256 KiB)")
 	vduseQueues := flag.Int("vduse-queues", 1, "with -vduse: virtqueues per device (VIRTIO_BLK_F_MQ multi-queue); 1 = single queue (default)")
 	storeMode := flag.Bool("store", false, "treat export paths as object-store directories (phase-1 data path) instead of sparse files")
-	direct := flag.Bool("direct", false, "request O_DIRECT (Linux) on object files: with -store for export backends, and for hosted -data-dir OSDs in a cluster (data I/O goes through the store's alignment-safe direct path, and the async ring is disabled for those stores)")
+	direct := flag.Bool("direct", false, "request O_DIRECT (Linux) on object files: with -store for export backends, and for hosted -data-dir OSDs in a cluster (data I/O goes through the store's alignment-safe direct path; with -async-ring, 512-aligned transfers additionally go through the ring zero-copy, unaligned ones through the split path)")
 	prealloc := flag.Bool("preallocate", false, "with -store: fallocate each new object to full size")
 	asyncRing := flag.Int("async-ring", 0, "with -store: route object reads/writes through the async I/O ring (io_uring on Linux, worker-pool fallback elsewhere); value = ring depth, e.g. 128; 0 = plain pread/pwrite")
 	ringPinCPU := flag.String("ring-pin-cpu", "", "with -async-ring: pin the ring's worker threads to this CPU set (Linux cpulist syntax, e.g. \"2\" or \"2-3\"); empty = scheduler default")
@@ -266,6 +267,7 @@ func main() {
 	}
 
 	logger := log.New(os.Stderr, "unistord: ", log.LstdFlags|log.Lmsgprefix)
+	iouring.Logf = logger.Printf
 	if *pinCPUs != "" {
 		// Pinning the first thread shades the whole process: Linux
 		// sched_setaffinity masks are inherited by every thread the
@@ -714,8 +716,9 @@ func main() {
 			go admin.serve(ctx)
 			go admin.resumeJobs(ctx)
 		}
+		var localLocal localDirect
 		if !witness {
-			if err := clusterBoot(ctx, cp); err != nil {
+			if err := clusterBoot(ctx, cp, &localLocal); err != nil {
 				logger.Fatalf("cluster: %v", err)
 			}
 		} else {
@@ -727,6 +730,21 @@ func main() {
 			logger.Printf("bye")
 			return
 		}
+		// The admin API's cluster client (runtime exports, NBD, import/
+		// export) and the reload client also read/write OSD data: route
+		// them over the in-process transport too, not loopback TCP. Safe
+		// to set here even though admin.serve already runs — the setters
+		// are locked and only pools dialed afterwards switch transport.
+		if localLocal.dial != nil {
+			if admin != nil {
+				admin.cluster().SetLocalDial(localLocal.dial)
+				admin.cluster().SetLocalOSDs(localLocal.ids)
+			}
+			if reloadCl != nil {
+				reloadCl.SetLocalDial(localLocal.dial)
+				reloadCl.SetLocalOSDs(localLocal.ids)
+			}
+		}
 		// Boot devices: each -vduse / -vhost-user-blk spec names a
 		// cluster volume (exports are runtime objects, so there is no
 		// boot export list to resolve against). Devices created here
@@ -737,6 +755,13 @@ func main() {
 		bootCl.SetWriteback(int64(*writebackMB)<<20, time.Duration(*writebackMS)*time.Millisecond)
 		if tlsDataClient != nil {
 			bootCl.SetTLS(tlsDataClient)
+		}
+		// The boot devices carry the -vduse/-vhost-user-blk data path:
+		// route them over the in-process socketpair transport too, not
+		// loopback TCP (see localDirect).
+		if localLocal.dial != nil {
+			bootCl.SetLocalDial(localLocal.dial)
+			bootCl.SetLocalOSDs(localLocal.ids)
 		}
 		defer bootCl.Close()
 		if vdm != nil {
@@ -967,7 +992,18 @@ type clusterParams struct {
 // the crush map and create the requested volumes. Exports are not part
 // of the boot: they are runtime objects (admin API / unistorctl) that
 // every node replays from meta.
-func clusterBoot(ctx context.Context, p clusterParams) error {
+// localDirect carries the in-process socketpair transport built by
+// clusterBoot (the dialer + which hosted OSDs are local). main applies it
+// to every data-serving client in the process, not just the control-plane
+// cluster: the VDUSE/vhost-user boot devices, the admin API's runtime
+// exports + NBD and the reload client all read/write OSD data and would
+// otherwise pay a loopback TCP round trip per replica.
+type localDirect struct {
+	dial func(osdID int32) (net.Conn, error)
+	ids  []int32
+}
+
+func clusterBoot(ctx context.Context, p clusterParams, local *localDirect) error {
 	ms := p.store
 	var err error
 	cl := client.NewCluster(ms)
@@ -1107,13 +1143,14 @@ func clusterBoot(ctx context.Context, p clusterParams) error {
 	// per replica. Hand the cluster a dialer that returns in-process
 	// socketpairs served by each hosted OSD's own server: the wire
 	// protocol, fencing, QoS and metrics are unchanged, the TCP stack
-	// is gone.
+	// is gone. main re-applies the same dialer to every other
+	// data-serving client (see localDirect).
 	{
 		byID := make(map[int32]*osd.Daemon, len(running))
 		for _, h := range running {
 			byID[h.id] = h.d
 		}
-		cl.SetLocalDial(func(osdID int32) (net.Conn, error) {
+		dial := func(osdID int32) (net.Conn, error) {
 			d := byID[osdID]
 			if d == nil {
 				return nil, fmt.Errorf("unistord: osd %d is not hosted here", osdID)
@@ -1128,7 +1165,8 @@ func clusterBoot(ctx context.Context, p clusterParams) error {
 			}
 			go srv.ServeConn(peer)
 			return mine, nil
-		})
+		}
+		cl.SetLocalDial(dial)
 		// Read-replica selection: prefer the in-process (local) OSDs,
 		// then the least loaded, then map order (roadmap «чтение с
 		// любой реплики», Vitastor local_reads).
@@ -1137,6 +1175,9 @@ func clusterBoot(ctx context.Context, p clusterParams) error {
 			ids = append(ids, id)
 		}
 		cl.SetLocalOSDs(ids)
+		if local != nil {
+			*local = localDirect{dial: dial, ids: ids}
+		}
 		p.logger.Printf("local-direct transport enabled for %d hosted OSD(s)", len(byID))
 	}
 
