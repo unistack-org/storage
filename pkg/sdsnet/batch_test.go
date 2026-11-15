@@ -468,3 +468,280 @@ func TestLazyFlushPipelining(t *testing.T) {
 		}
 	}
 }
+
+// delayReadBackend delays every ReadAt and records the peak number of
+// concurrent reads, standing in for an O_DIRECT store whose reads hit
+// the device.
+type delayReadBackend struct {
+	*memBackend
+	delay     time.Duration
+	mu        sync.Mutex
+	cur, peak int
+}
+
+func (b *delayReadBackend) ReadAt(ctx context.Context, oid, off uint64, p []byte) (int, error) {
+	b.mu.Lock()
+	b.cur++
+	if b.cur > b.peak {
+		b.peak = b.cur
+	}
+	b.mu.Unlock()
+	time.Sleep(b.delay)
+	b.mu.Lock()
+	b.cur--
+	b.mu.Unlock()
+	return b.memBackend.ReadAt(ctx, oid, off, p)
+}
+
+// TestBatchReadsRunConcurrently: a run of read sub-ops is executed in
+// parallel (the batch costs ~one backend latency, not the sum), each
+// into its own destination, with replies still in sub-op order.
+func TestBatchReadsRunConcurrently(t *testing.T) {
+	be := &delayReadBackend{memBackend: newMemBackend(1 << 20), delay: 20 * time.Millisecond}
+	addr, shutdown := startServer(t, be)
+	defer shutdown()
+	cc, err := Dial(addr, "vol0", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	ctx := context.Background()
+
+	const n = 32
+	for i := 0; i < n; i++ {
+		p := bytes.Repeat([]byte{byte(i + 1)}, 4096)
+		if err := cc.Write(ctx, uint64(300+i), 0, p, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs := make([]BatchReq, n)
+	bufs := make([][]byte, n)
+	for i := range reqs {
+		bufs[i] = make([]byte, 4096)
+		reqs[i] = BatchReq{Op: OpRead, OID: uint64(300 + i), P: bufs[i]}
+	}
+	results := make([]BatchResult, n)
+	start := time.Now()
+	if err := cc.Batch(ctx, reqs, results); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	took := time.Since(start)
+	for i, r := range results {
+		if r.Status != StatusOK || r.Value != 4096 {
+			t.Fatalf("sub-op %d: %+v", i, r)
+		}
+		if !bytes.Equal(bufs[i], bytes.Repeat([]byte{byte(i + 1)}, 4096)) {
+			t.Fatalf("sub-op %d: data mismatch (destinations crossed)", i)
+		}
+	}
+	// Serial execution would take n*delay = 640ms.
+	if took > time.Duration(n)*be.delay/2 {
+		t.Fatalf("batch of %d reads took %v: sub-reads were serialized", n, took)
+	}
+	if be.peak < 2 {
+		t.Fatalf("peak concurrent backend reads = %d, want > 1", be.peak)
+	}
+	if err := cc.Ping(ctx); err != nil {
+		t.Fatalf("ping after batch: %v", err)
+	}
+}
+
+// slowOIDBackend delays ReadAt for one specific OID, standing in for a
+// single stuck O_DIRECT read inside an otherwise fast batch.
+type slowOIDBackend struct {
+	*memBackend
+	slowOID uint64
+	delay   time.Duration
+}
+
+func (b *slowOIDBackend) ReadAt(ctx context.Context, oid, off uint64, p []byte) (int, error) {
+	if oid == b.slowOID {
+		time.Sleep(b.delay)
+	}
+	return b.memBackend.ReadAt(ctx, oid, off, p)
+}
+
+// TestBatchEachAnyOrder: with a server that advertises capBatchAnyOrder,
+// a slow sub-op (OID 1, first in the batch) must NOT hold up the rest.
+// The callback fires in completion order: the fast slots land well before
+// the slow one, and the slow slot's reply is still correct.
+func TestBatchEachAnyOrder(t *testing.T) {
+	be := &slowOIDBackend{memBackend: newMemBackend(1 << 20), slowOID: 1, delay: 300 * time.Millisecond}
+	addr, shutdown := startServer(t, be)
+	defer shutdown()
+
+	cc, err := Dial(addr, "vol0", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	if !cc.batchAnyOrder {
+		t.Fatal("server did not advertise capBatchAnyOrder")
+	}
+	ctx := context.Background()
+
+	const n = 8
+	for i := 0; i < n; i++ {
+		p := bytes.Repeat([]byte{byte(i + 1)}, 4096)
+		if err := cc.Write(ctx, uint64(i), 0, p, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs := make([]BatchReq, n)
+	bufs := make([][]byte, n)
+	for i := range reqs {
+		bufs[i] = make([]byte, 4096)
+		reqs[i] = BatchReq{Op: OpRead, OID: uint64(i), P: bufs[i]}
+	}
+	results := make([]BatchResult, n)
+
+	start := time.Now()
+	landed := make([]time.Duration, n)
+	var landedMu sync.Mutex
+	if err := cc.BatchEach(ctx, reqs, results, func(i int) {
+		landedMu.Lock()
+		landed[i] = time.Since(start)
+		landedMu.Unlock()
+	}); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	total := time.Since(start)
+
+	// Every slot must be filled with the right data, regardless of the
+	// order the replies arrived in.
+	for i := range results {
+		if results[i].Status != StatusOK || results[i].Value != 4096 {
+			t.Fatalf("sub-op %d: %+v", i, results[i])
+		}
+		if !bytes.Equal(bufs[i], bytes.Repeat([]byte{byte(i + 1)}, 4096)) {
+			t.Fatalf("sub-op %d: data mismatch (destinations crossed)", i)
+		}
+	}
+
+	// The slow slot (OID 1) must have taken ~the full delay.
+	if landed[1] < 250*time.Millisecond {
+		t.Fatalf("slow slot landed at %v: expected ~300ms", landed[1])
+	}
+	// The fast slots must have landed well before the slow one — this is
+	// the head-of-line removal. If any fast slot waited for the slow one
+	// it would land at ~300ms too.
+	for i := 0; i < n; i++ {
+		if i == 1 {
+			continue
+		}
+		if landed[i] > 100*time.Millisecond {
+			t.Fatalf("fast slot %d landed at %v: it waited for the slow read", i, landed[i])
+		}
+	}
+	// The whole batch is bounded by the slow read, not the sum.
+	if total > 600*time.Millisecond {
+		t.Fatalf("batch took %v: reads were serialized", total)
+	}
+	if err := cc.Ping(ctx); err != nil {
+		t.Fatalf("ping after any-order batch: %v", err)
+	}
+}
+
+// TestBatchEachInOrderCompat: a server that does NOT advertise
+// capBatchAnyOrder answers in sub-op order. BatchEach must still fill
+// every slot correctly and fire the callback in sub-op order.
+func TestBatchEachInOrderCompat(t *testing.T) {
+	be := newMemBackend(1 << 20)
+	addr, shutdown := startServer(t, be)
+	defer shutdown()
+
+	cc, err := Dial(addr, "vol0", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	// Force the in-order decode path even though the server advertises
+	// any-order: this exercises the legacy positional reply stream.
+	cc.batchAnyOrder = false
+	ctx := context.Background()
+
+	const n = 8
+	for i := 0; i < n; i++ {
+		p := bytes.Repeat([]byte{byte(i + 1)}, 4096)
+		if err := cc.Write(ctx, uint64(i), 0, p, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs := make([]BatchReq, n)
+	bufs := make([][]byte, n)
+	for i := range reqs {
+		bufs[i] = make([]byte, 4096)
+		reqs[i] = BatchReq{Op: OpRead, OID: uint64(i), P: bufs[i]}
+	}
+	results := make([]BatchResult, n)
+
+	var order []int
+	if err := cc.BatchEach(ctx, reqs, results, func(i int) {
+		order = append(order, i)
+	}); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	for i := range results {
+		if results[i].Status != StatusOK || results[i].Value != 4096 {
+			t.Fatalf("sub-op %d: %+v", i, results[i])
+		}
+		if !bytes.Equal(bufs[i], bytes.Repeat([]byte{byte(i + 1)}, 4096)) {
+			t.Fatalf("sub-op %d: data mismatch", i)
+		}
+	}
+	// In-order mode: the callback must fire in sub-op order.
+	if len(order) != n {
+		t.Fatalf("callback fired %d times, want %d", len(order), n)
+	}
+	for i, got := range order {
+		if got != i {
+			t.Fatalf("callback order[%d]=%d: in-order mode must fire in sub-op order", i, got)
+		}
+	}
+	if err := cc.Ping(ctx); err != nil {
+		t.Fatalf("ping after in-order batch: %v", err)
+	}
+}
+
+// TestBatchWriteIsReadBarrier: reads are only parallelized within a run;
+// a write sub-op splits runs, so the read before it sees the old data and
+// the read after it sees the new data.
+func TestBatchWriteIsReadBarrier(t *testing.T) {
+	be := &delayReadBackend{memBackend: newMemBackend(1 << 20), delay: time.Millisecond}
+	addr, shutdown := startServer(t, be)
+	defer shutdown()
+	cc, err := Dial(addr, "vol0", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	ctx := context.Background()
+
+	oldData := bytes.Repeat([]byte{0xAA}, 4096)
+	newData := bytes.Repeat([]byte{0x55}, 4096)
+	if err := cc.Write(ctx, 400, 0, oldData, false); err != nil {
+		t.Fatal(err)
+	}
+	before, after, other := make([]byte, 4096), make([]byte, 4096), make([]byte, 4096)
+	reqs := []BatchReq{
+		{Op: OpRead, OID: 400, P: before},
+		{Op: OpRead, OID: 400, P: other},
+		{Op: OpWrite, OID: 400, Payload: newData},
+		{Op: OpRead, OID: 400, P: after},
+	}
+	results := make([]BatchResult, len(reqs))
+	if err := cc.Batch(ctx, reqs, results); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	for i, r := range results {
+		if r.Status != StatusOK {
+			t.Fatalf("sub-op %d: %+v", i, r)
+		}
+	}
+	if !bytes.Equal(before, oldData) || !bytes.Equal(other, oldData) {
+		t.Fatal("read before the write saw the new data: write reordered ahead of reads")
+	}
+	if !bytes.Equal(after, newData) {
+		t.Fatal("read after the write saw the old data: read reordered ahead of the write")
+	}
+}

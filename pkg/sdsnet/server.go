@@ -432,9 +432,11 @@ func (s *Server) handle(c net.Conn, life *connLife) {
 		s.reply(c, &RespHeader{Status: StatusUnknown})
 		return
 	}
-	// Value=1 advertises batch support (OpBatch) in the handshake
-	// reply; clients that see 0 (old servers) never send batch frames.
-	if err := s.reply(c, &RespHeader{Status: StatusOK, Value: 1}); err != nil {
+	// The handshake reply's Value carries capability bits: capBatch
+	// advertises OpBatch, capBatchAnyOrder additionally allows
+	// completion-order replies (FlagsBatchAnyOrder). Clients that see
+	// 0 (old servers) never send batch frames.
+	if err := s.reply(c, &RespHeader{Status: StatusOK, Value: capBatch | capBatchAnyOrder}); err != nil {
 		return
 	}
 	// Per-connection request count for the ConnClosed metric hook.
@@ -578,11 +580,26 @@ func (s *Server) handleBatch(ctx context.Context, c net.Conn, rd *bufio.Reader, 
 		s.replyRW(wr, rw, &RespHeader{Seq: h.Seq, Status: StatusInvalid}, nil)
 		return wr.Flush() == nil
 	}
+	// anyOrder: the client asked for completion-order replies (A2).
+	// Old clients never set the flag, so this stays false for them.
+	anyOrder := h.Flags&FlagsBatchAnyOrder != 0
 	// Replies are written straight into the bufio writer; a batch of
 	// 4 KiB reads (64 × 4 KiB = 256 KiB) exceeds the 128 KiB buffer, so
 	// bufio writes the excess through to the socket in chunks. That is
 	// fine (and better than one syscall per sub-op), it just means the
 	// big-batch case is not a single syscall.
+	//
+	// Consecutive reads are collected into a run and executed
+	// concurrently (see runBatchReads): the client batcher funnels every
+	// read for an OSD through a couple of batches, so executing their
+	// sub-ops one by one would cap the device queue depth at the number
+	// of in-flight batches — free on a page-cache hit, a hard throughput
+	// ceiling (and head-of-line blocking behind any slow read) on an
+	// O_DIRECT store. Any non-read sub-op is a barrier: the pending run
+	// is executed and replied first, so a write is never reordered
+	// against the reads around it. The client sends the whole batch
+	// before reading replies, so buffering a run cannot deadlock.
+	rw.reads = rw.reads[:0]
 	for i := 0; i < count; i++ {
 		if _, err := io.ReadFull(rd, rw.rh); err != nil {
 			s.logf("sdsnet: read batch sub-header %d: %v", i, err)
@@ -600,6 +617,31 @@ func (s *Server) handleBatch(ctx context.Context, c net.Conn, rd *bufio.Reader, 
 			return false
 		}
 		sub.Seq = uint32(i)
+		if sub.Op == OpRead {
+			op := batchReadOp{h: sub}
+			if s.Aggregate != nil || limits != nil {
+				// Charged at intake, in order: pacing is unchanged by
+				// the concurrent execution below.
+				status, proceed, alive := s.throttle(ctx, limits, &sub)
+				if !alive {
+					return false
+				}
+				if !proceed {
+					op.resp, op.ready, op.unmetered = RespHeader{Seq: sub.Seq, Status: status}, true, true
+				}
+			}
+			if !op.ready {
+				if resp, ok := s.admit(&sub); !ok {
+					op.resp, op.ready = resp, true
+				}
+			}
+			rw.reads = append(rw.reads, op)
+			continue
+		}
+		// Barrier: reply the pending reads before any other sub-op runs.
+		if !s.flushBatchReads(ctx, wr, rd, rw, backend, connOps, anyOrder) {
+			return false
+		}
 		var payload []byte
 		if sub.Op == OpWrite && sub.Length > 0 {
 			payload = rw.getBuf(int(sub.Length))
@@ -643,7 +685,169 @@ func (s *Server) handleBatch(ctx context.Context, c net.Conn, rd *bufio.Reader, 
 			}
 		}
 	}
+	if !s.flushBatchReads(ctx, wr, rd, rw, backend, connOps, anyOrder) {
+		return false
+	}
 	return wr.Flush() == nil
+}
+
+// batchReadOp is one OpRead sub-op of a pending batch run.
+type batchReadOp struct {
+	h         ReqHeader
+	off       int // offset of this op's destination in connRW.rb
+	resp      RespHeader
+	out       []byte
+	took      time.Duration
+	ready     bool // resp is final (throttled / not admitted): do not execute
+	unmetered bool // throttle reject: not a served request (no Metrics.Request)
+}
+
+// batchReadAlign keeps every sub-read destination 512-byte aligned inside
+// the shared run buffer, so an O_DIRECT store reads straight into it
+// instead of bouncing (the run buffer itself is page-aligned).
+const batchReadAlign = 512
+
+// flushBatchReads executes the pending read run (concurrently when it
+// holds more than one op) and writes the replies. In in-order mode
+// (anyOrder=false) replies are written in sub-op order. In any-order
+// mode (anyOrder=true) replies are written in completion order: each
+// sub-read's reply is sent as soon as its I/O finishes, so a single slow
+// read does not block the others. It reports whether the connection may
+// continue.
+func (s *Server) flushBatchReads(ctx context.Context, wr *bufio.Writer, rd *bufio.Reader, rw *connRW, backend Backend, connOps *uint64, anyOrder bool) bool {
+	ops := rw.reads
+	if len(ops) == 0 {
+		return true
+	}
+	rw.reads = rw.reads[:0]
+	m := s.Metrics
+
+	if anyOrder {
+		done := make(chan int, len(ops))
+		s.runBatchReads(ctx, backend, rw, ops, done)
+		var flushErr error
+		for idx := range done {
+			if flushErr != nil {
+				continue // connection dead; drain to let goroutines finish
+			}
+			op := &ops[idx]
+			if m != nil && m.Request != nil && !op.unmetered {
+				*connOps++
+				var bout uint64
+				if op.resp.Status == StatusOK {
+					bout = uint64(len(op.out))
+				}
+				m.Request(OpRead, op.resp.Status, 0, bout, op.took)
+			}
+			if err := s.replyRW(wr, rw, &op.resp, op.out); err != nil {
+				flushErr = err
+				continue
+			}
+			op.out = nil
+			if rd.Buffered() == 0 {
+				if err := wr.Flush(); err != nil {
+					flushErr = err
+				}
+			}
+		}
+		return flushErr == nil
+	}
+
+	// In-order path.
+	s.runBatchReads(ctx, backend, rw, ops, nil)
+	for i := range ops {
+		op := &ops[i]
+		if m != nil && m.Request != nil && !op.unmetered {
+			*connOps++
+			var bout uint64
+			if op.resp.Status == StatusOK {
+				bout = uint64(len(op.out))
+			}
+			m.Request(OpRead, op.resp.Status, 0, bout, op.took)
+		}
+		if err := s.replyRW(wr, rw, &op.resp, op.out); err != nil {
+			return false
+		}
+		if op.h.Seq%8 == 7 && rd.Buffered() == 0 {
+			if err := wr.Flush(); err != nil {
+				return false
+			}
+		}
+		op.out = nil
+	}
+	return true
+}
+
+// runBatchReads fills in resp/out for every executable op. When done is
+// nil (in-order mode) a single op runs inline (the QD1 path stays
+// goroutine- and allocation-free) and the rest fan out one goroutine per
+// op; the call blocks until every op is done. When done is non-nil
+// (any-order mode) every op runs in its own goroutine and sends its
+// index on done as soon as it completes; a final goroutine closes done
+// after all are done, and the call returns immediately so the caller can
+// stream replies in completion order.
+func (s *Server) runBatchReads(ctx context.Context, backend Backend, rw *connRW, ops []batchReadOp, done chan int) {
+	total := 0
+	for i := range ops {
+		if ops[i].ready {
+			continue
+		}
+		ops[i].off = total
+		total += (int(ops[i].h.Length) + batchReadAlign - 1) &^ (batchReadAlign - 1)
+	}
+	buf := rw.readBuf(total)
+	if done == nil {
+		exec := func(op *batchReadOp) {
+			n := int(op.h.Length)
+			start := time.Now()
+			op.resp, op.out = s.readInto(ctx, backend, &op.h, buf[op.off:op.off+n:op.off+n])
+			op.took = time.Since(start)
+		}
+		var first *batchReadOp
+		var wg sync.WaitGroup
+		for i := range ops {
+			op := &ops[i]
+			if op.ready {
+				continue
+			}
+			if first == nil {
+				first = op
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				exec(op)
+			}()
+		}
+		if first != nil {
+			exec(first)
+		}
+		wg.Wait()
+		return
+	}
+	// Any-order: every op in its own goroutine, signal via done.
+	var wg sync.WaitGroup
+	for i := range ops {
+		op := &ops[i]
+		if op.ready {
+			done <- i
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			n := int(op.h.Length)
+			start := time.Now()
+			op.resp, op.out = s.readInto(ctx, backend, &op.h, buf[op.off:op.off+n:op.off+n])
+			op.took = time.Since(start)
+			done <- idx
+		}(i)
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
 }
 
 // connRW holds per-connection reusable wire buffers (see handle).
@@ -651,6 +855,12 @@ type connRW struct {
 	rh  []byte // request header scratch
 	hdr []byte // response header scratch
 	b   []byte // payload scratch (write payload / read reply), grown on demand
+
+	// Batch read runs (handleBatch): the pending sub-reads and the shared
+	// destination buffer they are sliced from. Separate from b, which a
+	// barrier sub-op (write payload) reuses while a run is not pending.
+	reads []batchReadOp
+	rb    []byte
 }
 
 func (rw *connRW) getBuf(n int) []byte {
@@ -659,6 +869,18 @@ func (rw *connRW) getBuf(n int) []byte {
 	}
 	rw.b = make([]byte, n)
 	return rw.b
+}
+
+// readBuf returns the batch-run destination buffer. Capacity is rounded
+// to whole pages: every Go size class that is a multiple of 4 KiB (and
+// every large allocation) is page-aligned, which the O_DIRECT zero-copy
+// path relies on.
+func (rw *connRW) readBuf(n int) []byte {
+	if cap(rw.rb) >= n {
+		return rw.rb[:n]
+	}
+	rw.rb = make([]byte, (n+4095)&^4095)
+	return rw.rb[:n]
 }
 
 // throttle charges the QoS limiters for one request: the disk
@@ -712,13 +934,30 @@ func (s *Server) throttle(ctx context.Context, limits *qos.Pair, h *ReqHeader) (
 // dispatch executes one request. The returned out slice (read payload)
 // is streamed by the caller right after the response header.
 func (s *Server) dispatch(ctx context.Context, backend Backend, h *ReqHeader, payload []byte, rw *connRW) (RespHeader, []byte) {
+	if resp, ok := s.admit(h); !ok {
+		return resp, nil
+	}
+	switch h.Op {
+	case OpPing:
+		return RespHeader{Seq: h.Seq, Status: StatusOK}, nil
+
+	case OpRead:
+		return s.readInto(ctx, backend, h, rw.getBuf(int(h.Length)))
+	}
+	return s.dispatchMut(ctx, backend, h, payload, rw)
+}
+
+// admit applies the request-independent gates every op passes before it
+// reaches the backend: the payload cap, read-only mode and epoch fencing.
+// ok=false means resp is the final reply.
+func (s *Server) admit(h *ReqHeader) (resp RespHeader, ok bool) {
 	if h.Length > MaxPayload {
-		return RespHeader{Seq: h.Seq, Status: StatusTooBig}, nil
+		return RespHeader{Seq: h.Seq, Status: StatusTooBig}, false
 	}
 	if s.ReadOnly {
 		switch h.Op {
 		case OpWrite, OpWriteZeroes, OpTrim, OpSync, OpRemove:
-			return RespHeader{Seq: h.Seq, Status: StatusReadOnly}, nil
+			return RespHeader{Seq: h.Seq, Status: StatusReadOnly}, false
 		}
 	}
 	// Epoch fencing: a node that has been replaced (its epoch is below
@@ -733,30 +972,35 @@ func (s *Server) dispatch(ctx context.Context, backend Backend, h *ReqHeader, pa
 		switch h.Op {
 		case OpRead, OpWrite, OpWriteZeroes, OpTrim, OpSync, OpRemove:
 			s.logf("sdsnet: stale request epoch %d < %d (op %s oid %d)", h.Epoch, min, h.Op, h.OID)
-			return RespHeader{Seq: h.Seq, Status: StatusStale, Value: uint64(min)}, nil
+			return RespHeader{Seq: h.Seq, Status: StatusStale, Value: uint64(min)}, false
 		}
 	}
+	return RespHeader{}, true
+}
+
+// readInto serves an admitted OpRead into buf (len(buf) == h.Length).
+// It touches no per-connection state, so the batch path runs several
+// of these concurrently, each into its own slice.
+func (s *Server) readInto(ctx context.Context, backend Backend, h *ReqHeader, buf []byte) (RespHeader, []byte) {
+	n, err := backend.ReadAt(ctx, h.OID, h.Offset, buf)
+	switch {
+	case err == nil:
+		return RespHeader{Seq: h.Seq, Status: StatusOK, Value: uint64(n)}, buf[:n]
+	case errors.Is(err, os.ErrNotExist):
+		return RespHeader{Seq: h.Seq, Status: StatusNotFound}, nil
+	case errors.Is(err, io.EOF) && n > 0:
+		// Partial read up to the (sparse) end of the object.
+		return RespHeader{Seq: h.Seq, Status: StatusOK, Value: uint64(n)}, buf[:n]
+	case errors.Is(err, io.EOF):
+		return RespHeader{Seq: h.Seq, Status: StatusEOF}, nil
+	default:
+		return RespHeader{Seq: h.Seq, Status: statusFromErr(err)}, nil
+	}
+}
+
+// dispatchMut executes an admitted non-read op (writes, metadata, stat).
+func (s *Server) dispatchMut(ctx context.Context, backend Backend, h *ReqHeader, payload []byte, rw *connRW) (RespHeader, []byte) {
 	switch h.Op {
-	case OpPing:
-		return RespHeader{Seq: h.Seq, Status: StatusOK}, nil
-
-	case OpRead:
-		buf := rw.getBuf(int(h.Length))
-		n, err := backend.ReadAt(ctx, h.OID, h.Offset, buf)
-		switch {
-		case err == nil:
-			return RespHeader{Seq: h.Seq, Status: StatusOK, Value: uint64(n)}, buf[:n]
-		case errors.Is(err, os.ErrNotExist):
-			return RespHeader{Seq: h.Seq, Status: StatusNotFound}, nil
-		case errors.Is(err, io.EOF) && n > 0:
-			// Partial read up to the (sparse) end of the object.
-			return RespHeader{Seq: h.Seq, Status: StatusOK, Value: uint64(n)}, buf[:n]
-		case errors.Is(err, io.EOF):
-			return RespHeader{Seq: h.Seq, Status: StatusEOF}, nil
-		default:
-			return RespHeader{Seq: h.Seq, Status: statusFromErr(err)}, nil
-		}
-
 	case OpWrite:
 		if len(payload) != int(h.Length) {
 			return RespHeader{Seq: h.Seq, Status: StatusInvalid}, nil

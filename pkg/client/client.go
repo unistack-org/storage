@@ -107,6 +107,14 @@ type Cluster struct {
 	// as an atomic snapshot so the read hot path stays lock-free.
 	localOSDs atomic.Pointer[map[int32]bool]
 
+	// readSuspect ranks an OSD last for reads for readSuspectFor after a
+	// transport failure (see markReadSuspect): one stuck replica must not
+	// keep winning read selection (local/least-loaded) and costing every
+	// following read a full timeout before the fall-through. Copy-on-write
+	// table of per-OSD "suspect until" unix nanos; new ids are added under
+	// failMu, lookups are lock-free.
+	readSuspect atomic.Pointer[map[int32]*atomic.Int64]
+
 	// poolTLS, when set via SetTLS, makes every per-OSD pool dial over
 	// mutual TLS (tlsconf.Config.ClientConfig).
 	poolTLS *tls.Config
@@ -269,6 +277,7 @@ func (c *Cluster) dropPool(id int32) {
 // connection-level failures (dial/IO), never protocol replies: a
 // StatusStale answer proves the OSD is alive.
 func (c *Cluster) noteFailure(id int32) {
+	c.markReadSuspect(id)
 	outTime := time.Duration(c.outTimeNs.Load())
 	if outTime <= 0 {
 		return // noout
@@ -306,11 +315,56 @@ func (c *Cluster) noteFailure(id int32) {
 // noteSuccess clears a pending (in-dwell) failure clock for an OSD that
 // answered. Evicted OSDs are handled by the prober, not the data path.
 func (c *Cluster) noteSuccess(id int32) {
+	if s := c.readSuspectSlot(id, false); s != nil && s.Load() != 0 {
+		s.Store(0)
+	}
 	c.failMu.Lock()
 	if _, seen := c.failures[id]; seen && !c.outs[id] {
 		delete(c.failures, id)
 	}
 	c.failMu.Unlock()
+}
+
+// readSuspectFor is how long a transport failure demotes an OSD in read
+// selection. Short: it only steers reads to the other replicas while a
+// device/peer stall lasts; the first read after it expires re-probes the
+// OSD (and a success clears the mark early).
+const readSuspectFor = 5 * time.Second
+
+// markReadSuspect demotes id in read-replica selection for readSuspectFor.
+func (c *Cluster) markReadSuspect(id int32) {
+	c.readSuspectSlot(id, true).Store(time.Now().Add(readSuspectFor).UnixNano())
+}
+
+// readSuspectSlot returns the suspect clock of id, creating it when
+// create is set (failure path only; the lookup is lock-free).
+func (c *Cluster) readSuspectSlot(id int32, create bool) *atomic.Int64 {
+	if t := c.readSuspect.Load(); t != nil {
+		if s := (*t)[id]; s != nil {
+			return s
+		}
+	}
+	if !create {
+		return nil
+	}
+	c.failMu.Lock()
+	defer c.failMu.Unlock()
+	old := c.readSuspect.Load()
+	if old != nil {
+		if s := (*old)[id]; s != nil {
+			return s
+		}
+	}
+	nt := make(map[int32]*atomic.Int64, 1)
+	if old != nil {
+		for k, v := range *old {
+			nt[k] = v
+		}
+	}
+	s := new(atomic.Int64)
+	nt[id] = s
+	c.readSuspect.Store(&nt)
+	return s
 }
 
 // ensureProber starts the background prober if any OSD is in the dwell
@@ -1648,17 +1702,33 @@ func (v *Volume) orderReadRefs(refs []placement.Ref) {
 	c := v.cluster
 	local := c.localOSDs.Load()
 	// Snapshot ranks once (one pool lookup per target), not per compare.
+	suspect := c.readSuspect.Load()
+	var now int64
+	if suspect != nil {
+		now = time.Now().UnixNano()
+	}
 	var rank [maxReplicas]struct {
-		local bool
-		load  int64
+		suspect bool
+		local   bool
+		load    int64
 	}
 	for i, r := range refs {
 		rank[i].load = c.poolLoad(r.OSD)
 		if local != nil {
 			rank[i].local = (*local)[r.OSD]
 		}
+		if suspect != nil {
+			if s := (*suspect)[r.OSD]; s != nil && now < s.Load() {
+				rank[i].suspect = true
+			}
+		}
 	}
 	sort.SliceStable(refs, func(i, j int) bool {
+		// A replica that just failed transport-wise goes last: still
+		// tried (it may be the only copy), never first.
+		if rank[i].suspect != rank[j].suspect {
+			return rank[j].suspect
+		}
 		if rank[i].local != rank[j].local {
 			return rank[i].local
 		}

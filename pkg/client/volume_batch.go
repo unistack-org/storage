@@ -50,6 +50,13 @@ const (
 	// batchWindowDelay caps the coalescing latency: an isolated read
 	// pays at most this; under sustained load the window fills first.
 	batchWindowDelay = 15 * time.Microsecond
+	// batchWorkers is the number of persistent dispatch workers per
+	// (volume, OSD) group. Each worker holds one batch round-trip at a
+	// time, so the pipeline depth equals this number: while one window
+	// is in flight, the others can be forming or draining. 8 workers
+	// keep the device queue deep enough for an O_DIRECT NVMe store to
+	// saturate its read bandwidth.
+	batchWorkers = 8
 )
 
 // batchEnabled gates the micro-batcher.
@@ -103,11 +110,12 @@ type batchGroup struct {
 
 	intake chan *batchSlot
 
-	// work queues finished windows for the group's two persistent
-	// workers: pipeline depth 2 (while one round-trip drains, the
-	// collector forms the next window; Pool.Get hands each dispatch
-	// its own connection, pool limit is unlimited by default). A
-	// send blocks when both slots are busy: the natural backpressure.
+	// work queues finished windows for the group's batchWorkers
+	// persistent workers: pipeline depth batchWorkers (while one
+	// round-trip drains, the collector forms the next window;
+	// Pool.Get hands each dispatch its own connection, pool limit is
+	// unlimited by default). A send blocks when all slots are busy:
+	// the natural backpressure.
 	work chan []*batchSlot
 
 	// slotFree recycles slots (reply channel included); winFree
@@ -123,10 +131,15 @@ type batchGroup struct {
 	scratchFree chan *batchScratch
 }
 
-// batchScratch is one dispatch's request/reply arrays.
+// batchScratch is one dispatch's request/reply arrays. sent is a
+// completion bitset (MaxBatchOps=64 → 8 bytes) for the any-order
+// dispatch: the BatchEach callback marks a slot as it lands, and the
+// post-failure sweep posts the transport error only to the slots that
+// never got a reply.
 type batchScratch struct {
 	reqs []sdsnet.BatchReq
 	res  []sdsnet.BatchResult
+	sent [8]byte
 }
 
 func (bg *batchGroup) takeSlot() *batchSlot {
@@ -168,7 +181,7 @@ func (bg *batchGroup) putWin(win []*batchSlot) {
 	}
 	select {
 	case bg.winFree <- win[:0]:
-	default: // free list full (2 workers): let the GC take it
+	default: // free list full: let the GC take it
 	}
 }
 
@@ -245,21 +258,22 @@ func (v *Volume) batchGroupFor(ref placement.Ref) (*batchGroup, error) {
 		pp:      pp,
 		done:    make(chan struct{}),
 		intake:  make(chan *batchSlot, batchIntakeCap),
-		work:    make(chan []*batchSlot, 2),
-		winFree: make(chan []*batchSlot, 2),
+		work:    make(chan []*batchSlot, batchWorkers),
+		winFree: make(chan []*batchSlot, batchWorkers),
 		// Every in-flight slot is held by exactly one of: the intake
-		// queue, a window (collector + 2 work slots + in-flight),
-		// transiently by a submitter, or a cancelled sender awaiting
-		// service — this cap covers them all, so steady-state puts
-		// never overflow.
-		slotFree:    make(chan *batchSlot, batchIntakeCap+4*batchWindow+16),
-		scratchFree: make(chan *batchScratch, 4),
+		// queue, a window (collector + batchWorkers work slots +
+		// in-flight), transiently by a submitter, or a cancelled sender
+		// awaiting service — this cap covers them all, so steady-state
+		// puts never overflow.
+		slotFree:    make(chan *batchSlot, batchIntakeCap+(batchWorkers+2)*batchWindow+16),
+		scratchFree: make(chan *batchScratch, batchWorkers),
 	}
 	v.batchGroups[ref.OSD] = bg
-	v.batchWG.Add(3) // collector + two persistent workers
+	v.batchWG.Add(1 + batchWorkers) // collector + persistent workers
 	go v.runBatchGroup(bg)
-	go v.batchWorker(bg)
-	go v.batchWorker(bg)
+	for i := 0; i < batchWorkers; i++ {
+		go v.batchWorker(bg)
+	}
 	return bg, nil
 }
 
@@ -367,19 +381,45 @@ func (v *Volume) publish(bg *batchGroup, win []*batchSlot) []*batchSlot {
 // a time each, so forming a window costs no goroutine.
 func (v *Volume) batchWorker(bg *batchGroup) {
 	defer v.batchWG.Done()
+	// One deadline carrier per worker, re-armed per window: a pointer
+	// converts to context.Context without boxing, so the read path stays
+	// allocation-free (sdsnet.Conn only consults Deadline()).
+	dl := &deadlineCtx{}
 	for win := range bg.work {
-		v.dispatch(bg, win)
+		v.dispatch(bg, win, dl)
 	}
 }
+
+// batchReadTimeout bounds one batched read round-trip. A window holds up
+// to batchWindow chunk reads from many callers, so one stuck device read
+// must not hold all of them for the transport's 30s opTimeout: past this
+// bound the window fails as a transport error and readChunk moves every
+// slot to the next replica (hard mode waits out a full outage instead of
+// surfacing an error). The bound is far above a healthy window, which
+// costs about one device latency now that the server runs a read run
+// concurrently. A var so tests can shrink it.
+var batchReadTimeout = 2 * time.Second
 
 // dispatch issues the batch and reports per-slot status verbatim.
 // Every slot leaves through bg.post, which routes the slot back to
 // the pool exactly once (submitter-owned slots stay with the
 // submitter).
-func (v *Volume) dispatch(bg *batchGroup, win []*batchSlot) {
+//
+// The exchange goes through Pool.BatchEach: the server answers in
+// completion order (when it advertised capBatchAnyOrder), and the
+// callback posts each slot the moment its own reply lands. That frees
+// the slot's buffer for the next read without waiting for the slowest
+// sub-op in the window — the head-of-line removal that a positional
+// Batch cannot give. A slot is posted EXACTLY once: the callback
+// covers the slots that got a reply, the post-failure sweep covers the
+// rest.
+func (v *Volume) dispatch(bg *batchGroup, win []*batchSlot, dl *deadlineCtx) {
 	sc := bg.takeScratch(len(win))
 	reqs, res := sc.reqs[:len(win)], sc.res[:len(win)]
 	defer bg.putScratch(sc)
+	for i := range sc.sent {
+		sc.sent[i] = 0
+	}
 	for i, s := range win {
 		reqs[i] = sdsnet.BatchReq{
 			Op:     sdsnet.OpRead,
@@ -393,25 +433,37 @@ func (v *Volume) dispatch(bg *batchGroup, win []*batchSlot) {
 	}
 	batchDispatches.Add(1)
 	batchSlots.Add(int64(len(win)))
-	err := bg.pp.Batch(context.Background(), reqs, res)
+	// The deadline spans the whole exchange: a window that timed out
+	// fails over to the next replica.
+	dl.d = time.Now().Add(batchReadTimeout)
+	err := bg.pp.BatchEach(dl, reqs, res, func(i int) {
+		// The reply for sub-op i is in res[i] and, for a read, the
+		// payload is already in reqs[i].P (= the slot's buffer), so the
+		// slot can be handed back to its submitter right now.
+		sc.sent[i/8] |= 1 << (i % 8)
+		bg.post(win[i], batchSlotResult{n: int(res[i].Value), status: res[i].Status})
+	})
 	if err != nil {
-		// Whole round-trip failed: every slot sees the transport error,
+		// Whole round-trip failed (or the stream desynced mid-way):
+		// every slot that never got a reply sees the transport error,
 		// exactly as if its own Conn.Read had failed, and readChunk
-		// applies its normal noteFailure + next-replica logic. Pool.Do
-		// already retried the window once on a dead connection.
-		for _, s := range win {
+		// applies its normal noteFailure + next-replica logic.
+		for i, s := range win {
+			if sc.sent[i/8]&(1<<(i%8)) != 0 {
+				continue // already posted by the callback
+			}
 			bg.post(s, batchSlotResult{transport: err})
 		}
 		bg.putWin(win)
 		return
 	}
+	// Defensive: the server sends exactly len(reqs) replies, so every
+	// slot was posted by the callback. If any is still unsent the peer
+	// is desyncing; report it rather than leaving the slot hanging.
 	for i, s := range win {
-		if i >= len(res) {
-			// Defensive: a short reply array means a desyncing peer.
+		if sc.sent[i/8]&(1<<(i%8)) == 0 {
 			bg.post(s, batchSlotResult{transport: sdsnet.ErrProtocol})
-			continue
 		}
-		bg.post(s, batchSlotResult{n: int(res[i].Value), status: res[i].Status})
 	}
 	bg.putWin(win)
 }

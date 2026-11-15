@@ -36,6 +36,12 @@ type Conn struct {
 	// desyncing the stream. That is why batch support is negotiated at
 	// handshake, not discovered from a StatusNotSupp reply.
 	batchOK bool
+	// batchAnyOrder is set from the handshake reply's Value field: a
+	// server advertising capBatchAnyOrder accepts FlagsBatchAnyOrder on
+	// the outer OpBatch header and answers sub-ops in completion order
+	// (the sub-op index rides in each reply's Seq). Old batch servers
+	// (Value=1) only support in-order replies.
+	batchAnyOrder bool
 	// Per-connection wire scratch: a stack array handed to io.ReadFull
 	// (io.Reader interface) escapes to the heap, so reusing these keeps
 	// the request loop allocation-free.
@@ -144,6 +150,7 @@ func (cc *Conn) handshake(export string, timeout time.Duration) error {
 		return &Error{Op: 0, Status: h.Status}
 	}
 	cc.batchOK = h.Value != 0
+	cc.batchAnyOrder = h.Value&capBatchAnyOrder != 0
 	return nil
 }
 
@@ -214,6 +221,11 @@ func (cc *Conn) do(ctx context.Context, h *ReqHeader, payload, p []byte) (int, e
 		}
 		if _, err := io.ReadFull(cc.rd, p[:n]); err != nil {
 			return fail(err)
+		}
+		if rest := int64(rh.Value) - int64(n); rest > 0 {
+			if _, err := io.CopyN(io.Discard, cc.rd, rest); err != nil {
+				return fail(err)
+			}
 		}
 		return n, nil
 	}
@@ -298,6 +310,20 @@ func allowedBatchOp(op Op) bool {
 // stream is consumed strictly positionally, so the connection stays
 // consistent even when individual sub-ops fail.
 func (cc *Conn) Batch(ctx context.Context, reqs []BatchReq, results []BatchResult) error {
+	return cc.BatchEach(ctx, reqs, results, nil)
+}
+
+// BatchEach is Batch with a per-sub-op completion callback. each(i) is
+// invoked, in the order replies arrive, right after results[i] (and the
+// read payload, if any) is filled. In in-order mode that is sub-op
+// order; in any-order mode (a server that advertised capBatchAnyOrder)
+// it is completion order, so a caller that recycles per-slot state can
+// free a slot as soon as its own reply lands instead of waiting for the
+// slowest sub-op in the batch. Pass nil for each to get plain Batch
+// semantics. The callback must not block: it runs on the connection's
+// read path, and a blocked callback stalls every other in-flight batch
+// on this connection.
+func (cc *Conn) BatchEach(ctx context.Context, reqs []BatchReq, results []BatchResult, each func(i int)) error {
 	if cc.dead {
 		return ErrClosed
 	}
@@ -334,6 +360,11 @@ func (cc *Conn) Batch(ctx context.Context, reqs []BatchReq, results []BatchResul
 	var sh [BatchReqHeaderSize]byte
 	outer := &cc.h
 	outer.Op, outer.Flags, outer.Seq = OpBatch, 0, cc.seq
+	// Ask for completion-order replies when the server supports it:
+	// this is what removes head-of-line blocking on the read path.
+	if cc.batchAnyOrder {
+		outer.Flags = FlagsBatchAnyOrder
+	}
 	outer.OID, outer.Offset, outer.Length, outer.Epoch = 0, 0, uint32(len(reqs)), ep
 	cc.seq += uint32(len(reqs))
 	fail := func(err error) error {
@@ -374,8 +405,55 @@ func (cc *Conn) Batch(ctx context.Context, reqs []BatchReq, results []BatchResul
 		return fail(err)
 	}
 
-	// Decode: len(reqs) positional replies.
+	// Decode: len(reqs) replies. In in-order mode they arrive in sub-op
+	// order (Seq must match the position). In any-order mode the server
+	// sends them in completion order and the sub-op index rides in Seq,
+	// so we track which slots we have seen with a bitset.
 	var sb [BatchRespHeaderSize]byte
+	if cc.batchAnyOrder {
+		var got [8]byte // MaxBatchOps=64 → 8 bytes, stack, no alloc
+		for k := 0; k < len(reqs); k++ {
+			if _, err := io.ReadFull(cc.rd, sb[:]); err != nil {
+				return fail(err)
+			}
+			rh, err := DecodeRespHeader(sb[:])
+			if err != nil {
+				return fail(err)
+			}
+			idx := int(rh.Seq)
+			if idx >= len(reqs) || got[idx/8]&(1<<(idx%8)) != 0 {
+				return fail(ErrProtocol) // out of range or duplicate
+			}
+			got[idx/8] |= 1 << (idx % 8)
+			results[idx].Status = rh.Status
+			results[idx].Value = rh.Value
+			if rh.Status != StatusOK {
+				results[idx].Err = &Error{Seq: rh.Seq, Op: reqs[idx].Op, Status: rh.Status, Value: rh.Value}
+			} else {
+				results[idx].Err = nil
+				if reqs[idx].Op == OpRead && rh.Value > 0 {
+					n := int(rh.Value)
+					if n > len(reqs[idx].P) {
+						n = len(reqs[idx].P)
+					}
+					if _, err := io.ReadFull(cc.rd, reqs[idx].P[:n]); err != nil {
+						return fail(err)
+					}
+					if rest := int64(rh.Value) - int64(n); rest > 0 {
+						if _, err := io.CopyN(io.Discard, cc.rd, rest); err != nil {
+							return fail(err)
+						}
+					}
+				}
+			}
+			if each != nil {
+				each(idx)
+			}
+		}
+		return nil
+	}
+
+	// In-order decode.
 	for i := range results {
 		if _, err := io.ReadFull(cc.rd, sb[:]); err != nil {
 			return fail(err)
@@ -391,17 +469,25 @@ func (cc *Conn) Batch(ctx context.Context, reqs []BatchReq, results []BatchResul
 		results[i].Value = rh.Value
 		if rh.Status != StatusOK {
 			results[i].Err = &Error{Seq: uint32(i), Op: reqs[i].Op, Status: rh.Status, Value: rh.Value}
-			continue
+		} else {
+			results[i].Err = nil
+			if reqs[i].Op == OpRead && rh.Value > 0 {
+				n := int(rh.Value)
+				if n > len(reqs[i].P) {
+					n = len(reqs[i].P)
+				}
+				if _, err := io.ReadFull(cc.rd, reqs[i].P[:n]); err != nil {
+					return fail(err)
+				}
+				if rest := int64(rh.Value) - int64(n); rest > 0 {
+					if _, err := io.CopyN(io.Discard, cc.rd, rest); err != nil {
+						return fail(err)
+					}
+				}
+			}
 		}
-		results[i].Err = nil
-		if reqs[i].Op == OpRead && rh.Value > 0 {
-			n := int(rh.Value)
-			if n > len(reqs[i].P) {
-				n = len(reqs[i].P)
-			}
-			if _, err := io.ReadFull(cc.rd, reqs[i].P[:n]); err != nil {
-				return fail(err)
-			}
+		if each != nil {
+			each(i)
 		}
 	}
 	return nil
@@ -841,6 +927,31 @@ func (pp *Pool) StatInfo(ctx context.Context, oid uint64) (alloc uint64, exists 
 // results are positional in results.
 func (pp *Pool) Batch(ctx context.Context, reqs []BatchReq, results []BatchResult) error {
 	return pp.Do(ctx, func(cc *Conn) error { return cc.Batch(ctx, reqs, results) })
+}
+
+// BatchEach is Pool.Batch with a per-sub-op completion callback (see
+// Conn.BatchEach). Unlike Do it does NOT retry on a dead connection:
+// the callback may already have recycled per-slot state for the
+// sub-ops that completed before the transport failure, so a second
+// attempt would double-deliver those slots. A single attempt is made;
+// the caller (the batcher) handles the transport error by posting it to
+// every slot that has not been completed yet.
+func (pp *Pool) BatchEach(ctx context.Context, reqs []BatchReq, results []BatchResult, each func(i int)) error {
+	cc, err := pp.Get(ctx)
+	if err != nil {
+		return err
+	}
+	err = cc.BatchEach(ctx, reqs, results, each)
+	if err == nil {
+		pp.Put(cc)
+		return nil
+	}
+	if IsProtocolError(err) || cc.Dead() {
+		pp.Discard(cc)
+	} else {
+		pp.Put(cc)
+	}
+	return err
 }
 
 const dialTimeout = 5 * time.Second

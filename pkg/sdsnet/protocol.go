@@ -150,6 +150,18 @@ func (o Op) String() string {
 const (
 	FlagsHole = 1 << 0 // WriteZeroes: make the range sparse (punch hole)
 	FlagsFUA  = 1 << 1 // persist this write before replying
+	// FlagsBatchAnyOrder, set on the outer OpBatch header, asks the
+	// server to send sub-op replies in completion order rather than
+	// strictly in sub-op order. The sub-op index is carried in each
+	// reply's Seq field. Servers that do not support this flag ignore
+	// it and reply in order.
+	FlagsBatchAnyOrder = 1 << 2
+)
+
+// Handshake capability bits (carried in the handshake reply's Value).
+const (
+	capBatch         = 1 // server supports OpBatch (in-order replies)
+	capBatchAnyOrder = 2 // server supports FlagsBatchAnyOrder
 )
 
 // Status codes. Zero means success; others are stable wire values and

@@ -429,6 +429,11 @@ func (s *Stream) readReply(f *Future, resp []byte) (int, error) {
 				return 0, err
 			}
 		}
+		if rest := int64(rh.Value) - int64(n); rest > 0 {
+			if _, err := io.CopyN(io.Discard, s.cc.rd, rest); err != nil {
+				return 0, err
+			}
+		}
 		return n, nil
 	case OpStatFS:
 		p := f.op.P
