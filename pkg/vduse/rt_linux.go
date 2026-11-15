@@ -211,6 +211,54 @@ type job struct {
 	// addresses: releaseJob drops all their mappings in one EvictAll
 	// (one table mutation instead of one per segment).
 	evictAddrs []uint64
+	// mem serves this request's guest accesses through refs (see
+	// pinnedMem); embedded so a job costs no extra allocation.
+	mem pinnedMem
+}
+
+// pinnedMem is a job's view of guest memory: every access is served from
+// the regions the dispatcher pinned for the request, falling back to the
+// shared table only for an address no pin covers. Going through the table
+// alone is not safe with several queues: another queue's completion
+// (EvictAll) or a time-gated IOTLB refresh can unlink a region this
+// request still uses — the pin keeps the pages mapped, but a table lookup
+// no longer finds them, so the data copy failed (I/O error) or, worse,
+// the status write failed and the completion was silently lost, leaving
+// the guest's request outstanding forever.
+type pinnedMem struct {
+	refs []*RegionRef
+	gm   SliceGuestMem
+}
+
+func (m *pinnedMem) Slice(iova uint64, length int) ([]byte, error) {
+	for _, r := range m.refs {
+		if b, ok := r.Slice(iova, uint64(length)); ok {
+			return b, nil
+		}
+	}
+	return m.gm.Slice(iova, length)
+}
+
+func (m *pinnedMem) Read(dst []byte, iova uint64) error {
+	b, err := m.Slice(iova, len(dst))
+	if err != nil {
+		return err
+	}
+	copy(dst, b)
+	return nil
+}
+
+func (m *pinnedMem) Write(src []byte, iova uint64) error {
+	b, err := m.Slice(iova, len(src))
+	if err != nil {
+		return err
+	}
+	copy(b, src)
+	return nil
+}
+
+func (m *pinnedMem) Acquire(iova uint64, length int) (*RegionRef, error) {
+	return m.gm.Acquire(iova, length)
 }
 
 // queueWorkers is the per-queue worker pool size. A request spends
@@ -306,7 +354,9 @@ func (d *Device) execJob(q *queueState, j *job) {
 			return
 		}
 		completed = true
-		d.completeSafe(q, j.ring, j.br, status, written)
+		if !d.completeSafe(q, j.ring, j.br, status, written, &j.mem) {
+			d.warnf("q%d: head=%d: completion lost (status/used write failed): the guest request stays outstanding\n", q.idx, j.br.Head)
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -317,7 +367,7 @@ func (d *Device) execJob(q *queueState, j *job) {
 		}
 		d.releaseJob(q, j)
 	}()
-	status, written := d.exec(q, j.br, j.hdr)
+	status, written := d.execWith(q, j.br, j.hdr, &j.mem)
 	if d.dbg && time.Since(j.t0) > 2*time.Millisecond {
 		d.logf("q%d: head=%d exec-slow total-since-dispatch=%s\n", q.idx, j.br.Head, time.Since(j.t0))
 	}
@@ -329,7 +379,7 @@ func (d *Device) execJob(q *queueState, j *job) {
 // handlers, where a second fault (status page itself unmapped) must
 // degrade to "completion lost" (the watchdog/next kick picks it up)
 // rather than crashing the daemon.
-func (d *Device) completeSafe(q *queueState, ring *SplitRing, br *BlkReq, status uint8, written uint32) (ok bool) {
+func (d *Device) completeSafe(q *queueState, ring *SplitRing, br *BlkReq, status uint8, written uint32, gm GuestMem) (ok bool) {
 	prev := debug.SetPanicOnFault(true)
 	defer func() {
 		if recover() != nil {
@@ -337,12 +387,15 @@ func (d *Device) completeSafe(q *queueState, ring *SplitRing, br *BlkReq, status
 		}
 		debug.SetPanicOnFault(prev)
 	}()
-	if err := br.WriteStatus(d.gm, status); err != nil {
-		d.logf("q%d: write status head=%d: %v\n", q.idx, br.Head, err)
+	if gm == nil {
+		gm = d.gm
+	}
+	if err := br.WriteStatus(gm, status); err != nil {
+		d.warnf("q%d: write status head=%d: %v\n", q.idx, br.Head, err)
 		return false
 	}
 	if irq, err := ring.PushUsed(br.Head, written); err != nil {
-		d.logf("q%d: push used head=%d: %v\n", q.idx, br.Head, err)
+		d.warnf("q%d: push used head=%d: %v\n", q.idx, br.Head, err)
 		return false
 	} else if irq {
 		q.irqPending.Store(true)
@@ -399,6 +452,8 @@ type Device struct {
 	raOn     bool
 	raOpt    ReadAheadOptions
 	stop     chan struct{}
+	irqWG    sync.WaitGroup // irqWatchdog (Serve) — waited for in Close
+	lastWarn atomic.Int64   // warnf rate limit (unix nanos)
 	done     chan struct{}
 }
 
@@ -406,6 +461,19 @@ func (d *Device) logf(format string, args ...any) {
 	if d.dbg {
 		fmt.Fprintf(os.Stderr, "vduse[%s] %s "+format, append([]any{d.name, time.Now().Format("15:04:05.000")}, args...)...)
 	}
+}
+
+// warnf reports a data-path anomaly that costs the guest a request (an
+// I/O error or a lost completion) even without debug logging — these are
+// what turn into a hung guest, so they must be visible — rate-limited to
+// one line per second so a storm cannot flood the log.
+func (d *Device) warnf(format string, args ...any) {
+	now := time.Now().UnixNano()
+	last := d.lastWarn.Load()
+	if now-last < int64(time.Second) || !d.lastWarn.CompareAndSwap(last, now) {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "sdsd: vduse %s: "+format, append([]any{d.name}, args...)...)
 }
 
 // Options configures NewDevice.
@@ -449,6 +517,21 @@ func NewDevice(name string, opts Options, be Backend) (*Device, error) {
 	}
 	_, statErr := os.Stat("/dev/vduse/" + name)
 	attached := statErr == nil
+	if attached && !vdpaBound(name) {
+		// A device node with no vdpa device on top is the leftover of
+		// a daemon that died (SIGKILL) after `vdpa dev del`: there is
+		// no live guest to resume, and its geometry (queue count,
+		// features, size) may differ from this session's options —
+		// attaching to a 1-queue leftover with -vduse-queues 4 failed
+		// vq setup, and a 4-queue leftover served with 1 queue would
+		// hang the guest on the unserved queues after `vdpa dev add`.
+		// Recreate it. Destroy refuses (EBUSY) while another process
+		// holds the node open; then we keep attaching and the open
+		// below reports the conflict.
+		if DestroyDevice(name) == nil {
+			attached = false
+		}
+	}
 	if !attached {
 		features := FeatureMask(opts.Trim, opts.WriteZeroes, opts.ReadOnly, nq > 1)
 		if err := CreateDevice(name, nq, features, ConfigSpace(be.Size(), nq)); err != nil {
@@ -479,6 +562,15 @@ func NewDevice(name string, opts Options, be Backend) (*Device, error) {
 		done:     make(chan struct{}),
 	}
 	d.gm = NewGuestMemWithPull(d.iotlb, d.pullOnMiss)
+	if attached {
+		// Reconnect to a live guest: the queue count is fixed by the
+		// device the driver negotiated with; serving a different count
+		// either fails vq setup or leaves queues unserved.
+		if err := d.checkQueueCount(); err != nil {
+			d.Close()
+			return nil, err
+		}
+	}
 	if err := d.setupVQs(); err != nil {
 		d.Close()
 		return nil, err
@@ -512,7 +604,11 @@ func (d *Device) Attached() bool { return d.attached }
 // device can attach; on reconnect this re-assigns the fds and the
 // kernel replays any kick accumulated while the fd was deassigned.
 func (d *Device) setupVQs() error {
-	d.vqs = make([]*queueState, d.nq)
+	vqs := make([]*queueState, 0, d.nq)
+	// d.vqs only ever holds fully built queues: on an early return the
+	// queues set up so far stay (Close deassigns and closes them), and no
+	// nil entry is left for lockDrains/quiesce and friends to trip on.
+	defer func() { d.vqs = vqs }()
 	for i := 0; i < int(d.nq); i++ {
 		var vc [32]byte
 		binary.LittleEndian.PutUint32(vc[0:], uint32(i))
@@ -532,9 +628,37 @@ func (d *Device) setupVQs() error {
 			kf.Close()
 			return fmt.Errorf("vduse: kickfd %d: %w", i, err)
 		}
-		d.vqs[i] = &queueState{idx: uint32(i), kickFD: kf, ra: newReadAhead(d.raOn, d.raOpt)}
+		vqs = append(vqs, &queueState{idx: uint32(i), kickFD: kf, ra: newReadAhead(d.raOn, d.raOpt)})
 	}
 	return nil
+}
+
+// checkQueueCount verifies, on reconnect, that the kernel device has
+// exactly d.nq virtqueues: VQ_GET_INFO succeeds for every index below the
+// device's vq_num and fails (EINVAL) at and above it.
+func (d *Device) checkQueueCount() error {
+	has := func(idx uint32) bool {
+		var info [48]byte
+		binary.LittleEndian.PutUint32(info[0:], idx)
+		_, err := ioctl(d.devFD.Fd(), iocVQGetInfo, unsafe.Pointer(&info[0]))
+		return err == nil
+	}
+	if !has(uint32(d.nq)-1) || has(uint32(d.nq)) {
+		n := uint32(0)
+		for n < 256 && has(n) {
+			n++
+		}
+		return fmt.Errorf("vduse: dev %q is live (bound to vdpa) with %d queue(s), but %d requested: run with -vduse-queues %d, or `vdpa dev del %s` first to recreate it", d.name, n, d.nq, n, d.name)
+	}
+	return nil
+}
+
+// vdpaBound reports whether a vdpa device sits on top of the VDUSE device
+// name (`vdpa dev add name <name> mgmtdev vduse` names it identically),
+// i.e. whether a guest-side driver may be live on it.
+func vdpaBound(name string) bool {
+	_, err := os.Stat("/sys/bus/vdpa/devices/" + name)
+	return err == nil
 }
 
 // Serve runs the control-message loop and kick watchers until Close.
@@ -544,6 +668,8 @@ func (d *Device) Serve() {
 		q.startWorkers(d)
 		go d.kickLoop(q)
 	}
+	d.irqWG.Add(1)
+	go d.irqWatchdog()
 	// On reconnect the driver is already live: requests it submitted
 	// while no daemon was connected were timed out and their buffers
 	// DMA-unmapped, so we must NOT replay them (touching freed guest
@@ -560,6 +686,9 @@ func (d *Device) Close() error {
 	default:
 		close(d.stop)
 	}
+	// The IRQ watchdog injects through devFD: it must be gone before the
+	// fd is closed (a recycled fd number would get our ioctl).
+	d.irqWG.Wait()
 	if d.devFD != nil {
 		// Stop producers: kickLoop exits when its eventfd closes;
 		// q.closed refuses late enqueues. lockDrains then waits for
@@ -1151,10 +1280,18 @@ func (d *Device) kickLoop(q *queueState) {
 		}
 		q.drainMu.Lock()
 		if stale {
-			// Hold drainMu (no new claims) and quiesce (in-flight
-			// jobs finish and release pins) so the refresh cannot
-			// yank mappings out from under served requests.
-			d.quiesce(q)
+			// Hold drainMu (no new claims while the table is
+			// rebuilt) but do NOT quiesce: in-flight jobs keep their
+			// regions pinned, and IOTLB.Replace parks pinned regions
+			// as zombies that are munmapped only by the last Release,
+			// so the refresh cannot yank mappings out from under
+			// served requests. Waiting for inflight==0 here turned
+			// this time-gated refresh (every kickRefreshInterval)
+			// into a drain-to-zero barrier: one slow backend read
+			// (an O_DIRECT device read, a stuck replica) froze the
+			// whole queue — no new requests claimed — for its full
+			// latency. Control-path refreshes (refreshLocked) and
+			// Close still quiesce.
 			d.pullMu.Lock()
 			if err := d.iotlbRefresh(); err != nil {
 				d.logf("iotlb refresh: %v\n", err)
@@ -1279,8 +1416,9 @@ func (d *Device) dispatchLocked(q *queueState, ring *SplitRing) {
 			// Data-seg mappings are already partly gone: drop what we
 			// can so the faulting IOVAs are not reused.
 			d.faultEvict(br.DataSegs)
-			if !d.completeSafe(q, ring, br, StatusIOErr, 0) && d.dbg {
-				d.logf("q%d: head=%d: pin failed and completion lost\n", q.idx, head)
+			d.warnf("q%d: head=%d: pinning a guest buffer failed: completing with I/O error\n", q.idx, head)
+			if !d.completeSafe(q, ring, br, StatusIOErr, 0, nil) {
+				d.warnf("q%d: head=%d: pin failed and completion lost\n", q.idx, head)
 			}
 			continue
 		}
@@ -1304,12 +1442,72 @@ func (d *Device) dispatchLocked(q *queueState, ring *SplitRing) {
 			for _, p := range refs {
 				p.Release()
 			}
-			d.completeSafe(q, ring, br, StatusIOErr, 0)
+			d.completeSafe(q, ring, br, StatusIOErr, 0, nil)
 			return
 		}
+		j.mem = pinnedMem{refs: refs, gm: gm}
 		q.inflight.Add(1)
 		q.ctrlMu.Unlock()
 		q.jobs <- j
+	}
+}
+
+// irqWatchdogEvery is the IRQ watchdog tick (see irqWatchdog).
+const irqWatchdogEvery = 100 * time.Millisecond
+
+// irqWatchdog is the safety net against a lost completion interrupt.
+// virtio-blk has no request timeout: if the guest misses the interrupt
+// for a burst of completions it never looks at the used ring again, its
+// queue stays full, it never kicks, and the device hangs forever with
+// the daemon idle (seen on the bench: 512 requests outstanding, every
+// worker parked). Per queue, when the used ring has not moved for a whole
+// tick and holds completions the watchdog has not announced yet, inject
+// one interrupt. Under load the cursor keeps moving and the watchdog stays
+// silent; a quiet queue gets at most one spurious interrupt per burst,
+// which virtio drivers ignore.
+func (d *Device) irqWatchdog() {
+	defer d.irqWG.Done()
+	t := time.NewTicker(irqWatchdogEvery)
+	defer t.Stop()
+	n := len(d.vqs)
+	prev := make([]uint16, n)
+	valid := make([]bool, n)
+	announced := make([]uint16, n)
+	var rings []*SplitRing
+	for {
+		select {
+		case <-d.stop:
+			return
+		case <-t.C:
+		}
+		rings = rings[:0]
+		d.mu.Lock()
+		for _, q := range d.vqs {
+			rings = append(rings, q.ring)
+		}
+		d.mu.Unlock()
+		for i, ring := range rings {
+			if ring == nil {
+				valid[i] = false
+				continue
+			}
+			u := ring.UsedCount()
+			if !valid[i] {
+				// First sight of this ring (or after a reset): baseline.
+				prev[i], announced[i], valid[i] = u, u, true
+				continue
+			}
+			if u == prev[i] && u != announced[i] {
+				q := d.vqs[i]
+				announced[i] = u
+				q.irqPending.Store(true)
+				d.flushIRQ(q)
+				if d.dbg {
+					d.logf("irq watchdog q%d: announced quiet used=%d\n", i, u)
+				}
+			}
+			prev[i] = u
+		}
 	}
 }
 
@@ -1528,7 +1726,12 @@ func (d *Device) coalesce(gm SliceGuestMem, segs []Seg, total int) (buf []byte, 
 // IOTLB mappings: the backend preads/pwrites the guest pages directly,
 // exactly like vhost-user does.
 func (d *Device) exec(q *queueState, br *BlkReq, hdr BlkReqHeader) (uint8, uint32) {
-	gm := d.gm
+	return d.execWith(q, br, hdr, d.gm)
+}
+
+// execWith is exec over an explicit guest-memory view (a job's pinnedMem
+// on the data path).
+func (d *Device) execWith(q *queueState, br *BlkReq, hdr BlkReqHeader, gm SliceGuestMem) (uint8, uint32) {
 	off := int64(hdr.Sector) * 512
 	// A read-only device refuses every request that mutates the image:
 	// the F_RO advertisement is not advisory, the device is the

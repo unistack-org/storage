@@ -10,9 +10,16 @@ import (
 	"sync/atomic"
 )
 
-// vringBarrier is a scratch word whose atomic load we use as a full
-// memory barrier (Go atomics are sequentially consistent).
-var vringBarrier int32
+// fullFence orders every memory access before it against every access
+// after it, as observed by other CPUs — including the guest driver, which
+// shares the ring pages but is not a Go goroutine. It must be an atomic
+// read-modify-write: LOCK XADD on amd64 is a full fence, LDADDAL on arm64
+// is acquire+release. A Go atomic *load* is not enough: Go's "atomics are
+// sequentially consistent" only orders Go atomics among themselves, and on
+// amd64 an atomic load is a plain MOV, so a preceding plain store (our
+// used.idx) can still sit in the store buffer when the following load
+// (the driver's avail.flags) executes — the lost-interrupt race below.
+func fullFence(w *int32) { atomic.AddInt32(w, 0) }
 
 // Descriptor flags (virtio 1.x, vring_desc.flags).
 const (
@@ -177,6 +184,10 @@ type SplitRing struct {
 
 	lastAvail uint16 // next avail slot to consume (dispatcher-serial)
 	lastUsed  uint16 // next used slot to fill (guarded by usedMu)
+
+	// fence is the per-ring scratch word for fullFence (per ring, so
+	// queues on different CPUs do not bounce one shared cache line).
+	fence int32
 }
 
 // Split-ring layout offsets.
@@ -251,6 +262,10 @@ func (r *SplitRing) NextAvail() (int, error) {
 	if r.lastAvail == idx {
 		return -1, nil
 	}
+	// The driver writes the ring slot (and the descriptors) before
+	// avail.idx: read them strictly after it (a no-op ordering on amd64,
+	// required on weakly ordered CPUs).
+	fullFence(&r.fence)
 	if err := r.gm.Read(b[:], r.availBase+availRingOff+2*uint64(r.lastAvail%r.size)); err != nil {
 		return -1, err
 	}
@@ -273,6 +288,8 @@ func (r *SplitRing) PushUsed(head uint16, written uint32) (bool, error) {
 		return false, err
 	}
 	r.lastUsed++
+	// The used entry must be visible before the index that publishes it.
+	fullFence(&r.fence)
 	var b [2]byte
 	binary.LittleEndian.PutUint16(b[:], r.lastUsed)
 	if err := r.gm.Write(b[:], r.usedBase+usedIdxOff); err != nil {
@@ -287,12 +304,20 @@ func (r *SplitRing) PushUsed(head uint16, written uint32) (bool, error) {
 	// sits in the used ring until the driver's next kick happens to
 	// arrive, stalling the queue for seconds. Mirrors vhost's
 	// vring_used_write + smp_mb + vring_need_event sequence.
-	atomic.LoadInt32(&vringBarrier)
+	fullFence(&r.fence)
 	if err := r.gm.Read(b[:], r.availBase+availFlagsOff); err != nil {
 		return false, err
 	}
 	irq := b[0]&0x01 == 0 // VRING_AVAIL_F_NO_INTERRUPT unset => notify
 	return irq, nil
+}
+
+// UsedCount returns the device-side used cursor (completions pushed so
+// far, mod 2^16) under the producer lock.
+func (r *SplitRing) UsedCount() uint16 {
+	r.usedMu.Lock()
+	defer r.usedMu.Unlock()
+	return r.lastUsed
 }
 
 // BlkReq is a validated virtio-blk request chain.
