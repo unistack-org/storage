@@ -29,12 +29,16 @@ import (
 // an O_DIRECT fd only does direct I/O. These two helpers are the single
 // correctness boundary the rest of the store routes direct I/O through, so
 // every synchronous path (ReadAt/WriteAt, zeroFill, the journal applier and
-// the RWF_ATOMIC latch fallback) is alignment-safe. The async ring is not
-// used in direct mode (a registered arena slot is submitted as a whole at the
-// raw caller offset, which O_DIRECT rejects), so the ring path never reaches
-// an O_DIRECT fd. They are used only when the store is in direct mode
-// (Options.Direct on a platform that opened the fd O_DIRECT); the buffered
-// store keeps its original paths byte-for-byte.
+// the RWF_ATOMIC latch fallback) is alignment-safe.
+//
+// The async ring IS used in direct mode for aligned transfers: when the
+// offset, length, and caller buffer are all 512-byte aligned (directAligned),
+// the ring submits the caller's own buffer at the raw offset with no bounce
+// copy — the same zero-copy O_DIRECT transfer the split path would do for
+// the aligned middle, but through the async ring. Unaligned transfers take
+// the split path (directRead/directWrite) as before. They are used only when
+// the store is in direct mode (Options.Direct on a platform that opened the
+// fd O_DIRECT); the buffered store keeps its original paths byte-for-byte.
 const directAlign = 512
 
 // directRead serves a read of len(p) bytes at off from f through the
@@ -286,6 +290,26 @@ func directAddr(b []byte) uintptr {
 // ptrAligned reports whether addr is a multiple of align.
 func ptrAligned(addr, align uintptr) bool {
 	return addr%align == 0
+}
+
+// directAligned reports whether a transfer of len(p) bytes at off into/from
+// p is a legal single O_DIRECT operation: offset, length, and buffer are all
+// 512-byte aligned. When true the async ring may submit the caller's own
+// buffer at the raw offset (zero-copy); when false the transfer must go
+// through the split path (directRead/directWrite), which handles the
+// unaligned head/tail with a read-modify-write and bounces the middle if the
+// buffer is unaligned.
+func directAligned(p []byte, off int64) bool {
+	if len(p) == 0 {
+		return false
+	}
+	if off%directAlign != 0 {
+		return false
+	}
+	if int64(len(p))%directAlign != 0 {
+		return false
+	}
+	return ptrAligned(directAddr(p), directAlign)
 }
 
 // The bounce pool serves two shapes: 512-byte RMW blocks (head/tail) and

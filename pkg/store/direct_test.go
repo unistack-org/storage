@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/unistack-org/storage/pkg/object"
 )
 
 // TestSplitDirect pins down the head/middle/tail partitioning for a set of
@@ -191,5 +193,68 @@ func TestDirectRMWEOF(t *testing.T) {
 		if r[i] != 0 {
 			t.Fatalf("byte %d past 600 = %#x, want 0", i, r[i])
 		}
+	}
+}
+
+// TestDirectRingRoundTrip exercises the O_DIRECT + async-ring path: an
+// aligned transfer (offset, length, and buffer all 512-aligned) must go
+// through the ring zero-copy, and an unaligned one must fall through to the
+// split path. Both must round-trip byte-for-byte. On a platform without the
+// O_DIRECT alignment contract (darwin) the store is not in direct mode, so
+// the ring is not the direct path and the test skips.
+func TestDirectRingRoundTrip(t *testing.T) {
+	if !directPlatformOK {
+		t.Skip("O_DIRECT alignment contract not on this platform")
+	}
+	s := newTestStore(t, Options{Direct: true, AsyncRing: 32, Preallocate: true})
+	if !s.direct {
+		t.Skip("store did not open O_DIRECT (filesystem unsupported)")
+	}
+	if s.ring == nil {
+		t.Fatal("ring is nil with AsyncRing=32 and direct mode")
+	}
+
+	const oid = object.OID(0xA11)
+
+	// Aligned: 4096 bytes at 8192 from a page-aligned buffer. The buffer
+	// is a 8192-byte slice truncated to 4096 so its base is 512-aligned
+	// (a fresh make is page-aligned), exercising the ring's zero-copy
+	// aligned path.
+	aligned := make([]byte, 8192)[:4096]
+	for i := range aligned {
+		aligned[i] = byte(i * 3)
+	}
+	if !directAligned(aligned, 8192) {
+		t.Fatal("test setup: aligned buffer/offset/len not directAligned")
+	}
+	if n, err := s.WriteAt(oid, aligned, 8192); err != nil || n != len(aligned) {
+		t.Fatalf("aligned WriteAt = %d, %v", n, err)
+	}
+	got := make([]byte, 8192)[:4096]
+	if n, err := s.ReadAt(oid, got, 8192); err != nil || n != len(aligned) {
+		t.Fatalf("aligned ReadAt = %d, %v", n, err)
+	}
+	if !bytes.Equal(got, aligned) {
+		t.Fatal("aligned read-back diverged")
+	}
+
+	// Unaligned: 100 bytes at offset 7. This is not directAligned, so it
+	// must take the split path (head RMW + tail RMW, no aligned middle).
+	unaligned := make([]byte, 100)
+	for i := range unaligned {
+		unaligned[i] = byte(0x5A ^ i)
+	}
+	if directAligned(unaligned, 7) {
+		t.Fatal("test setup: unaligned buffer/offset/len unexpectedly directAligned")
+	}
+	if n, err := s.WriteAt(oid, unaligned, 7); err != nil || n != len(unaligned) {
+		t.Fatalf("unaligned WriteAt = %d, %v", n, err)
+	}
+	gotU := make([]byte, 100)
+	if n, err := s.ReadAt(oid, gotU, 7); err != nil || n != len(unaligned) {
+		t.Fatalf("unaligned ReadAt = %d, %v", n, err)
+	}
+	if !bytes.Equal(gotU, unaligned) {
+		t.Fatal("unaligned read-back diverged")
 	}
 }

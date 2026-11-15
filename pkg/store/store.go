@@ -283,7 +283,7 @@ func New(dir string, opts Options) (*Store, error) {
 		direct: opts.Direct && directPlatformOK,
 	}
 	if s.direct {
-		opts.Logf("store: O_DIRECT active: data I/O routed through the alignment-safe path, async ring disabled")
+		opts.Logf("store: O_DIRECT active: data I/O routed through the alignment-safe path")
 	} else if opts.Direct {
 		opts.Logf("store: -direct on this platform opens data files without the page cache, but the platform's direct open has no 512-byte alignment contract: plain pread/pwrite, no bounce")
 	}
@@ -327,7 +327,7 @@ func New(dir string, opts Options) (*Store, error) {
 			opts.Logf("store: -atomic-writes requested, but the device under %s publishes no atomic write unit: plain writes", s.dir)
 		}
 	}
-	if opts.AsyncRing > 0 && s.jrn == nil && !s.direct {
+	if opts.AsyncRing > 0 && s.jrn == nil {
 		pin := func() {}
 		if opts.RingPinCPUs != "" {
 			cpus := opts.RingPinCPUs
@@ -354,7 +354,14 @@ func New(dir string, opts Options) (*Store, error) {
 			// natural pool size; a caller beyond the pool blocks on
 			// borrowComp (backpressure) rather than allocating.
 			s.ioComps = newIOCompPool(opts.AsyncRing)
-			if opts.RingArenaSlots > 0 {
+			if s.direct {
+				// No arena in direct mode: the arena copies the caller
+				// buffer into a registered slot and back, which would
+				// add two copies to an already-aligned transfer. The
+				// ring submits the caller's own (512-aligned) buffer
+				// directly, zero-copy.
+				opts.Logf("store: O_DIRECT + async ring: aligned I/O via ring, unaligned via split path")
+			} else if opts.RingArenaSlots > 0 {
 				if err := s.initRingArena(ring); err != nil {
 					opts.Logf("store: ring arena unavailable (%v): ring uses plain buffers", err)
 				} else {
@@ -589,7 +596,10 @@ func (s *Store) ReadAt(oid object.OID, p []byte, off int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if s.ring != nil {
+	// In direct mode the ring may only take a transfer that is a legal
+	// single O_DIRECT op (offset, length, buffer all 512-aligned); an
+	// unaligned transfer goes through the split path instead.
+	if s.ring != nil && (!s.direct || directAligned(p, off)) {
 		return s.ringIO(e, p, off, false)
 	}
 	return s.directRead(e.f, p, off)
@@ -659,7 +669,10 @@ func (s *Store) WriteAt(oid object.OID, p []byte, off int64) (int, error) {
 		// to the device (bypassing the ring — the point is the
 		// device's own atomicity, and the syscall is one-shot).
 		n, err = s.atomicWrite(e, p, off)
-	} else if s.ring != nil {
+	} else if s.ring != nil && (!s.direct || directAligned(p, off)) {
+		// Same O_DIRECT alignment gate as ReadAt: the ring submits the
+		// caller's buffer at the raw offset, which an O_DIRECT fd
+		// accepts only for a fully aligned transfer.
 		n, err = s.ringIO(e, p, off, true)
 	} else {
 		n, err = s.directWrite(e.f, p, off)
