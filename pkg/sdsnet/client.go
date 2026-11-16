@@ -608,6 +608,12 @@ type Pool struct {
 	// and framing are unchanged, so server-side QoS, epoch fencing and
 	// metrics all apply exactly as over TCP.
 	Local func() (net.Conn, error)
+	// Direct, when set, is an in-process call path into the Server:
+	// every op runs the server's request path as a plain function call
+	// (same admission, QoS, epoch fencing, dispatch and metrics as a
+	// wire request) with no socket, framing or serving goroutine. When
+	// set, no connections are ever dialed — Local/Addr are ignored.
+	Direct *Direct
 
 	epoch atomic.Uint32 // stamped onto connections at Get
 
@@ -847,11 +853,17 @@ func (pp *Pool) do(ctx context.Context, fn func(*Conn) error) error {
 
 // Ping runs a ping over a pooled connection.
 func (pp *Pool) Ping(ctx context.Context) error {
+	if d := pp.Direct; d != nil {
+		return pp.directPing(ctx)
+	}
 	return pp.Do(ctx, func(cc *Conn) error { return cc.Ping(ctx) })
 }
 
 // StatDisk runs a pooled filesystem stat (see Conn.StatDisk).
 func (pp *Pool) StatDisk(ctx context.Context) (usage, free, total uint64, err error) {
+	if d := pp.Direct; d != nil {
+		return pp.directStatDisk(ctx)
+	}
 	err = pp.Do(ctx, func(cc *Conn) error {
 		var e error
 		usage, free, total, e = cc.StatDisk(ctx)
@@ -865,11 +877,17 @@ func (pp *Pool) StatDisk(ctx context.Context) (usage, free, total uint64, err er
 
 // Write runs a pooled write.
 func (pp *Pool) Write(ctx context.Context, oid, off uint64, p []byte, fua bool) error {
+	if pp.Direct != nil {
+		return pp.directWrite(ctx, oid, off, p, fua)
+	}
 	return pp.Do(ctx, func(cc *Conn) error { return cc.Write(ctx, oid, off, p, fua) })
 }
 
 // Read runs a pooled read.
 func (pp *Pool) Read(ctx context.Context, oid, off uint64, p []byte) (int, error) {
+	if pp.Direct != nil {
+		return pp.directRead(ctx, oid, off, p)
+	}
 	var n int
 	err := pp.Do(ctx, func(cc *Conn) error {
 		var err error
@@ -881,21 +899,41 @@ func (pp *Pool) Read(ctx context.Context, oid, off uint64, p []byte) (int, error
 
 // WriteZeroes runs a pooled write-zeroes.
 func (pp *Pool) WriteZeroes(ctx context.Context, oid, off, n uint64, hole, fua bool) error {
+	if pp.Direct != nil {
+		return pp.directWriteZeroes(ctx, oid, off, n, hole, fua)
+	}
 	return pp.Do(ctx, func(cc *Conn) error { return cc.WriteZeroes(ctx, oid, off, n, hole, fua) })
+}
+
+// Trim runs a pooled trim: punch a hole over [off, off+n) on object oid.
+func (pp *Pool) Trim(ctx context.Context, oid, off, n uint64) error {
+	if pp.Direct != nil {
+		return pp.directTrim(ctx, oid, off, n)
+	}
+	return pp.Do(ctx, func(cc *Conn) error { return cc.Trim(ctx, oid, off, n) })
 }
 
 // Sync runs a pooled sync.
 func (pp *Pool) Sync(ctx context.Context) error {
+	if pp.Direct != nil {
+		return pp.directSync(ctx)
+	}
 	return pp.Do(ctx, func(cc *Conn) error { return cc.Sync(ctx) })
 }
 
 // Remove runs a pooled remove.
 func (pp *Pool) Remove(ctx context.Context, oid uint64) error {
+	if pp.Direct != nil {
+		return pp.directRemove(ctx, oid)
+	}
 	return pp.Do(ctx, func(cc *Conn) error { return cc.Remove(ctx, oid) })
 }
 
 // Stat runs a pooled stat (see Conn.Stat).
 func (pp *Pool) Stat(ctx context.Context, oid uint64) (size uint64, exists bool, err error) {
+	if pp.Direct != nil {
+		return pp.directStat(ctx, oid)
+	}
 	err = pp.Do(ctx, func(cc *Conn) error {
 		var e error
 		size, exists, e = cc.Stat(ctx, oid)
@@ -909,6 +947,9 @@ func (pp *Pool) Stat(ctx context.Context, oid uint64) (size uint64, exists bool,
 
 // StatInfo runs a pooled allocated-bytes stat (see Conn.StatInfo).
 func (pp *Pool) StatInfo(ctx context.Context, oid uint64) (alloc uint64, exists bool, err error) {
+	if pp.Direct != nil {
+		return pp.directStatInfo(ctx, oid)
+	}
 	err = pp.Do(ctx, func(cc *Conn) error {
 		var e error
 		alloc, exists, e = cc.StatInfo(ctx, oid)
@@ -926,6 +967,9 @@ func (pp *Pool) StatInfo(ctx context.Context, oid uint64) (alloc uint64, exists 
 // ErrBatchNotSupported so callers can fall back to single ops; per-op
 // results are positional in results.
 func (pp *Pool) Batch(ctx context.Context, reqs []BatchReq, results []BatchResult) error {
+	if pp.Direct != nil {
+		return pp.directBatchEach(ctx, reqs, results, nil)
+	}
 	return pp.Do(ctx, func(cc *Conn) error { return cc.Batch(ctx, reqs, results) })
 }
 
@@ -937,6 +981,9 @@ func (pp *Pool) Batch(ctx context.Context, reqs []BatchReq, results []BatchResul
 // the caller (the batcher) handles the transport error by posting it to
 // every slot that has not been completed yet.
 func (pp *Pool) BatchEach(ctx context.Context, reqs []BatchReq, results []BatchResult, each func(i int)) error {
+	if pp.Direct != nil {
+		return pp.directBatchEach(ctx, reqs, results, each)
+	}
 	cc, err := pp.Get(ctx)
 	if err != nil {
 		return err

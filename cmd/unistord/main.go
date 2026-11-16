@@ -178,6 +178,7 @@ func main() {
 	vduseQueues := flag.Int("vduse-queues", 1, "with -vduse: virtqueues per device (VIRTIO_BLK_F_MQ multi-queue); 1 = single queue (default)")
 	storeMode := flag.Bool("store", false, "treat export paths as object-store directories (phase-1 data path) instead of sparse files")
 	direct := flag.Bool("direct", false, "request O_DIRECT (Linux) on object files: with -store for export backends, and for hosted -data-dir OSDs in a cluster (data I/O goes through the store's alignment-safe direct path; with -async-ring, 512-aligned transfers additionally go through the ring zero-copy, unaligned ones through the split path)")
+	localDirectCall := flag.Bool("local-direct-call", false, "with -meta-dir: for OSDs hosted in this process, call the OSD request path directly in-process instead of over the in-process socketpair (same admission, QoS, epoch fencing, dispatch and metrics as the wire path, but no socket, no framing and no serving goroutine); the socketpair transport is still used for OSDs reached over the network")
 	prealloc := flag.Bool("preallocate", false, "with -store: fallocate each new object to full size")
 	asyncRing := flag.Int("async-ring", 0, "with -store: route object reads/writes through the async I/O ring (io_uring on Linux, worker-pool fallback elsewhere); value = ring depth, e.g. 128; 0 = plain pread/pwrite")
 	ringPinCPU := flag.String("ring-pin-cpu", "", "with -async-ring: pin the ring's worker threads to this CPU set (Linux cpulist syntax, e.g. \"2\" or \"2-3\"); empty = scheduler default")
@@ -622,36 +623,37 @@ func main() {
 		// the same data over a dedicated cluster client, so a reload
 		// never disturbs the handle the admin API and the exports use.
 		cp := clusterParams{
-			store:         ms,
-			metaDir:       clusterPath,
-			osds:          osdSpecs,
-			osdDevice:     osdDevice,
-			crushmap:      *crushPath,
-			epoch:         uint32(*epoch),
-			pgNum:         *pgNum,
-			replicas:      *replicas,
-			minSize:       *minSize,
-			rule:          *rule,
-			creates:       creates,
-			qosClasses:    qosClasses,
-			osdQoS:        *osdQoS,
-			direct:        *direct,
-			commit:        commitMode,
-			fsyncBatch:    *fsyncBatch,
-			intentLog:     *intentLog,
-			atomicWrites:  *atomicWrites,
-			atomicSize:    *atomicSize,
-			asyncRing:     *asyncRing,
-			ringPinCPUs:   *ringPinCPU,
-			ringArena:     *ringArenaSlots,
-			ringArenaSz:   *ringArenaSlot,
-			ringHugepages: *ringHugePages,
-			reusePort:     *reusePort,
-			tlsDataSrv:    tlsDataServer,
-			tlsDataCli:    tlsDataClient,
-			disks:         disks,
-			metrics:       mreg,
-			logger:        logger,
+			store:           ms,
+			metaDir:         clusterPath,
+			osds:            osdSpecs,
+			osdDevice:       osdDevice,
+			crushmap:        *crushPath,
+			epoch:           uint32(*epoch),
+			pgNum:           *pgNum,
+			replicas:        *replicas,
+			minSize:         *minSize,
+			rule:            *rule,
+			creates:         creates,
+			qosClasses:      qosClasses,
+			osdQoS:          *osdQoS,
+			direct:          *direct,
+			localDirectCall: *localDirectCall,
+			commit:          commitMode,
+			fsyncBatch:      *fsyncBatch,
+			intentLog:       *intentLog,
+			atomicWrites:    *atomicWrites,
+			atomicSize:      *atomicSize,
+			asyncRing:       *asyncRing,
+			ringPinCPUs:     *ringPinCPU,
+			ringArena:       *ringArenaSlots,
+			ringArenaSz:     *ringArenaSlot,
+			ringHugepages:   *ringHugePages,
+			reusePort:       *reusePort,
+			tlsDataSrv:      tlsDataServer,
+			tlsDataCli:      tlsDataClient,
+			disks:           disks,
+			metrics:         mreg,
+			logger:          logger,
 		}
 		var reloadCl *client.Cluster
 		if !witness {
@@ -739,10 +741,16 @@ func main() {
 			if admin != nil {
 				admin.cluster().SetLocalDial(localLocal.dial)
 				admin.cluster().SetLocalOSDs(localLocal.ids)
+				if localLocal.direct != nil {
+					admin.cluster().SetLocalDirect(localLocal.direct)
+				}
 			}
 			if reloadCl != nil {
 				reloadCl.SetLocalDial(localLocal.dial)
 				reloadCl.SetLocalOSDs(localLocal.ids)
+				if localLocal.direct != nil {
+					reloadCl.SetLocalDirect(localLocal.direct)
+				}
 			}
 		}
 		// Boot devices: each -vduse / -vhost-user-blk spec names a
@@ -762,6 +770,9 @@ func main() {
 		if localLocal.dial != nil {
 			bootCl.SetLocalDial(localLocal.dial)
 			bootCl.SetLocalOSDs(localLocal.ids)
+			if localLocal.direct != nil {
+				bootCl.SetLocalDirect(localLocal.direct)
+			}
 		}
 		defer bootCl.Close()
 		if vdm != nil {
@@ -958,33 +969,34 @@ type clusterParams struct {
 	// osdDevice maps an OSD id to the stable device identity of its
 	// data dir, resolved (and swap-checked) at boot. Registered in
 	// meta.OSDInfo.Device so the cluster sees where each OSD lives.
-	osdDevice     map[int32]string
-	crushmap      string
-	epoch         uint32
-	pgNum         int
-	replicas      int
-	minSize       int
-	rule          string
-	creates       []string
-	qosClasses    []string         // -qos-class name=rates registrations
-	osdQoS        string           // per-OSD aggregate rates spec ("" = none)
-	direct        bool             // O_DIRECT on hosted-OSD object files
-	commit        store.CommitMode // OSD commit mode
-	fsyncBatch    time.Duration    // OSD fsync coalescing window
-	intentLog     bool             // write intent log (ideas §2.1)
-	atomicWrites  bool             // RWF_ATOMIC writes (ideas §2.2)
-	atomicSize    int64            // cap of one atomic write (bytes)
-	asyncRing     int              // io_uring depth for hosted OSDs
-	ringPinCPUs   string           // OSD ring worker pinning
-	ringArena     int              // OSD registered-buffer arena slots
-	ringArenaSz   int              // arena slot bytes
-	ringHugepages bool             // arena on huge pages
-	reusePort     int              // SO_REUSEPORT listeners per data plane
-	tlsDataSrv    *tls.Config      // OSD data plane server side (-tls-planes data; nil = plain)
-	tlsDataCli    *tls.Config      // client side for cluster pools (nil = plain)
-	disks         *diskRegistry    // hosted OSDs publish disk stats here (admin status)
-	metrics       *clusterMetrics  // prometheus registry (nil = metrics disabled)
-	logger        *log.Logger
+	osdDevice       map[int32]string
+	crushmap        string
+	epoch           uint32
+	pgNum           int
+	replicas        int
+	minSize         int
+	rule            string
+	creates         []string
+	qosClasses      []string         // -qos-class name=rates registrations
+	osdQoS          string           // per-OSD aggregate rates spec ("" = none)
+	direct          bool             // O_DIRECT on hosted-OSD object files
+	localDirectCall bool             // in-process OSDs: call the request path directly (no socketpair)
+	commit          store.CommitMode // OSD commit mode
+	fsyncBatch      time.Duration    // OSD fsync coalescing window
+	intentLog       bool             // write intent log (ideas §2.1)
+	atomicWrites    bool             // RWF_ATOMIC writes (ideas §2.2)
+	atomicSize      int64            // cap of one atomic write (bytes)
+	asyncRing       int              // io_uring depth for hosted OSDs
+	ringPinCPUs     string           // OSD ring worker pinning
+	ringArena       int              // OSD registered-buffer arena slots
+	ringArenaSz     int              // arena slot bytes
+	ringHugepages   bool             // arena on huge pages
+	reusePort       int              // SO_REUSEPORT listeners per data plane
+	tlsDataSrv      *tls.Config      // OSD data plane server side (-tls-planes data; nil = plain)
+	tlsDataCli      *tls.Config      // client side for cluster pools (nil = plain)
+	disks           *diskRegistry    // hosted OSDs publish disk stats here (admin status)
+	metrics         *clusterMetrics  // prometheus registry (nil = metrics disabled)
+	logger          *log.Logger
 }
 
 // clusterBoot brings up a single-process (or multi-process, shared
@@ -1001,6 +1013,10 @@ type clusterParams struct {
 type localDirect struct {
 	dial func(osdID int32) (net.Conn, error)
 	ids  []int32
+	// direct, when the -local-direct-call flag is on, returns an in-process
+	// call path into a hosted OSD's request path (nil for a non-hosted id).
+	// Applied alongside dial so the data path skips the socketpair entirely.
+	direct func(osdID int32) *sdsnet.Direct
 }
 
 func clusterBoot(ctx context.Context, p clusterParams, local *localDirect) error {
@@ -1175,10 +1191,39 @@ func clusterBoot(ctx context.Context, p clusterParams, local *localDirect) error
 			ids = append(ids, id)
 		}
 		cl.SetLocalOSDs(ids)
-		if local != nil {
-			*local = localDirect{dial: dial, ids: ids}
+		// -local-direct-call: for hosted OSDs, hand the cluster an
+		// in-process call path into the OSD's request path instead of a
+		// socketpair. The wire protocol, fencing, QoS and metrics are
+		// unchanged; only the socket, framing and serving goroutine are
+		// gone. A non-hosted id (or one not serving yet) yields nil, so
+		// the pool falls back to its normal transport.
+		var directFor func(osdID int32) *sdsnet.Direct
+		if p.localDirectCall {
+			directFor = func(osdID int32) *sdsnet.Direct {
+				d := byID[osdID]
+				if d == nil {
+					return nil
+				}
+				srv := d.Server()
+				if srv == nil {
+					return nil
+				}
+				dd, err := srv.Direct("vol")
+				if err != nil {
+					return nil
+				}
+				return dd
+			}
+			cl.SetLocalDirect(directFor)
 		}
-		p.logger.Printf("local-direct transport enabled for %d hosted OSD(s)", len(byID))
+		if local != nil {
+			*local = localDirect{dial: dial, ids: ids, direct: directFor}
+		}
+		if p.localDirectCall {
+			p.logger.Printf("local-direct-call enabled for %d hosted OSD(s)", len(byID))
+		} else {
+			p.logger.Printf("local-direct transport enabled for %d hosted OSD(s)", len(byID))
+		}
 	}
 
 	// Publish the crush map if asked and not already present at this

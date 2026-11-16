@@ -102,6 +102,13 @@ type Cluster struct {
 	// served by this same process (see SetLocalDial).
 	localDial func(osdID int32) (net.Conn, error)
 
+	// localDirect, when set via SetLocalDirect, is installed on every
+	// per-OSD pool as Pool.Direct: an in-process call path into the OSD's
+	// sdsnet.Server request path (no socket, no serving goroutine). For
+	// an OSD id f returns nil when that OSD is not hosted in this process
+	// (the pool then falls back to its normal transport).
+	localDirect func(osdID int32) *sdsnet.Direct
+
 	// localOSDs (SetLocalOSDs) marks the OSD ids reachable in-process;
 	// read-replica selection prefers them over network targets. Stored
 	// as an atomic snapshot so the read hot path stays lock-free.
@@ -566,6 +573,20 @@ func (c *Cluster) SetLocalDial(f func(osdID int32) (net.Conn, error)) {
 	c.poolsMu.Unlock()
 }
 
+// SetLocalDirect installs an in-process call path for OSD connections:
+// for every OSD the cluster later dials, f returns a sdsnet.Direct bound
+// to that OSD's Server (or nil when the OSD is not hosted in this
+// process, in which case the pool uses its normal transport). A Direct
+// pool runs the server's request path as a plain function call — same
+// admission, QoS, epoch fencing, dispatch and metrics as a wire request,
+// but with no socket, framing or serving goroutine. Set before first
+// use: pools already created keep their transport.
+func (c *Cluster) SetLocalDirect(f func(osdID int32) *sdsnet.Direct) {
+	c.poolsMu.Lock()
+	c.localDirect = f
+	c.poolsMu.Unlock()
+}
+
 // SetLocalOSDs marks the OSD ids that are reachable in-process (the
 // same daemon hosts them; pairs SetLocalDial). Read-replica selection
 // prefers these targets: an in-process read skips the network
@@ -691,6 +712,11 @@ func (c *Cluster) pool(id int32, addr string) (*sdsnet.Pool, error) {
 		if c.localDial != nil {
 			dial := c.localDial
 			pp.Local = func() (net.Conn, error) { return dial(id) }
+		}
+		if c.localDirect != nil {
+			if d := c.localDirect(id); d != nil {
+				pp.Direct = d
+			}
 		}
 		c.pools[id] = pp
 	}
@@ -1865,7 +1891,14 @@ func (v *Volume) readChunk(ctx context.Context, p []byte, index, inObj uint64) e
 			// this OSD into one round-trip. handled=false means "not
 			// applicable" (batching off/snapshot volume/legacy peer/
 			// closing) and the single-op path below answers verbatim.
-			n, err, handled := v.batchRead(ctx, ref, uint64(oid), inObj, p)
+			// A Direct pool skips the batcher: the in-process call path
+			// has no round-trip to amortise, so a single op is already
+			// as cheap as a batch could be.
+			var n int
+			handled := false
+			if pp.Direct == nil {
+				n, err, handled = v.batchRead(ctx, ref, uint64(oid), inObj, p)
+			}
 			if !handled {
 				n, err = pp.Read(ctx, uint64(oid), inObj, p)
 			}
