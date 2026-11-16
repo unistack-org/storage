@@ -1,0 +1,1 @@
+bench-ours-d pid=2633603 Cpus_allowed_list:	8-15,40-47
