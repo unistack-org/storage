@@ -1,0 +1,2 @@
+bench-ours-d pid=1324516 Cpus_allowed_list:	8-15,40-47
+vda hw queues: 4

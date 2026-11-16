@@ -6,9 +6,11 @@
 SLICE=bench-ours.slice
 BIN=/usr/local/bin/unistord-cmp
 CTL=/usr/local/bin/unistorctl-cmp
+META=/mnt/sdsdata/bench/meta   # unistorctl must point at the daemon's meta dir (default /var/lib/unistord/meta is not writable by the bench user)
 QUEUES=${QUEUES:-4}
 EXTRA=${EXTRA:-}          # extra unistord flags for the step under test
-NBDCONNS=${NBDCONNS:-1}     # nbd-client -C (kernel NBD sockets)
+# NB: nbd-client 3.27.1 (Fedora 44) has no -C flag (added in 3.30+); passing it
+# makes it segfault in strtoll. 1 connection is the default, so we omit -C.
 
 up() {
   local mode=$1
@@ -28,8 +30,8 @@ up() {
     [ -b /dev/vda ] || { log "ours: /dev/vda not up"; return 1; }
     ls /sys/block/vda/mq/ | wc -l | xargs echo "vda hw queues:" | tee -a $RES/ours-affinity-$mode.txt
   else
-    $CTL export create vol0 -type nbd 2>&1 | tee $RES/ours-export.txt
-    sudo -n nbd-client 127.0.0.1 10809 /dev/nbd0 -N vol0 -C $NBDCONNS 2>&1 | tail -2
+    $CTL -meta-dir $META export create vol0 2>&1 | tee $RES/ours-export.txt
+    sudo -n nbd-client 127.0.0.1 10809 /dev/nbd0 -N vol0 2>&1 | tail -2
     for i in $(seq 1 20); do [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 1; done
     [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] || { log "ours: /dev/nbd0 not up"; return 1; }
   fi
@@ -42,7 +44,7 @@ down() {
     sudo -n timeout 60 vdpa dev del sds-vol2 || log "ours: vdpa dev del failed/timed out"
   else
     sudo -n nbd-client -d /dev/nbd0 2>/dev/null || true
-    $CTL export rm vol0 >/dev/null 2>&1 || true
+    $CTL -meta-dir $META export rm vol0 >/dev/null 2>&1 || true
   fi
   sudo -n systemctl stop bench-ours-d 2>/dev/null
   sudo -n systemctl reset-failed bench-ours-d 2>/dev/null

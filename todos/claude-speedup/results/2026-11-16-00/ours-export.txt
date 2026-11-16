@@ -1,0 +1,1 @@
+nbd export "vol0" already attached to volume "vol0"
