@@ -1,98 +1,38 @@
 package cache
 
-import (
-	"fmt"
-	"strings"
-)
-
-type Cache interface {
-	Configure(interface{}) error
-	Set(interface{}, interface{}) error
-	Exists(interface{}) (bool, error)
-	Get(interface{}) (interface{}, error)
-	Keys() ([]interface{}, error)
-	//Size() int
+// Cache is a generic in-memory cache contract. K must be comparable and V
+// any type. Implementations are expected to be safe for concurrent use.
+//
+// The interface is generic (rather than interface{}-based) so that keys and
+// values keep their concrete types end to end, avoiding the boxing cost and
+// preserving the type safety a non-generic contract would sacrifice.
+type Cache[K comparable, V any] interface {
+	// Set stores v under k, replacing any previous value.
+	Set(k K, v V) error
+	// Get returns the value stored under k, or an error if k is absent.
+	Get(k K) (V, error)
+	// Exists reports whether k is present, without affecting recency.
+	Exists(k K) (bool, error)
+	// Del removes k from the cache.
+	Del(k K) error
+	// Keys returns the keys currently held.
+	Keys() ([]K, error)
+	// Purge removes all entries.
 	Purge() error
-	Del(interface{}) error
-	OnEvict(func(interface{}, interface{})) error
+	// Size returns the number of entries currently held.
+	Size() int
+	// OnEvict registers a callback invoked when an entry is evicted.
+	OnEvict(func(k K, v V)) error
 }
 
-var cacheTypes map[string]Cache
+// Dummy is a no-op Cache, useful as a placeholder or for testing.
+type Dummy[K comparable, V any] struct{}
 
-func init() {
-	cacheTypes = make(map[string]Cache)
-	RegisterCache("", &Dummy{})
-}
-
-func RegisterCache(engine string, cache Cache) {
-	cacheTypes[engine] = cache
-}
-
-func New(ctype string, cfg interface{}) (Cache, error) {
-	var err error
-
-	cache, ok := cacheTypes[ctype]
-	if !ok {
-		return nil, fmt.Errorf("unknown cluster type %s. only %s supported", ctype, strings.Join(CacheTypes(), ","))
-	}
-
-	if cfg == nil {
-		return cache, nil
-	}
-
-	err = cache.Configure(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	return cache, nil
-}
-
-func CacheTypes() []string {
-	var ctypes []string
-	for ctype, _ := range cacheTypes {
-		ctypes = append(ctypes, ctype)
-	}
-	return ctypes
-}
-
-type Dummy struct{}
-
-func (*Dummy) Configure(interface{}) error {
-	return nil
-}
-
-func (*Dummy) Del(interface{}) error {
-	return nil
-}
-
-func (*Dummy) Set(interface{}, interface{}) error {
-	return nil
-}
-func (*Dummy) Get(interface{}) (interface{}, error) {
-	return nil, nil
-}
-
-func (*Dummy) Exists(interface{}) (bool, error) {
-	return false, nil
-}
-
-func (*Dummy) Keys() ([]interface{}, error) {
-	return nil, nil
-}
-
-func (*Dummy) OnEvict(func(interface{}, interface{})) error {
-	return nil
-}
-
-func (*Dummy) Peek(interface{}) (interface{}, error) {
-	return nil, nil
-}
-
-func (*Dummy) Purge() error {
-	return nil
-}
-
-func (*Dummy) Size() int {
-	return 0
-}
+func (Dummy[K, V]) Set(K, V) error           { return nil }
+func (Dummy[K, V]) Get(K) (V, error)         { var z V; return z, nil }
+func (Dummy[K, V]) Exists(K) (bool, error)   { return false, nil }
+func (Dummy[K, V]) Del(K) error              { return nil }
+func (Dummy[K, V]) Keys() ([]K, error)       { return nil, nil }
+func (Dummy[K, V]) Purge() error             { return nil }
+func (Dummy[K, V]) Size() int                { return 0 }
+func (Dummy[K, V]) OnEvict(func(K, V)) error { return nil }

@@ -3,79 +3,70 @@ package memory
 import (
 	"errors"
 
-	hcache "github.com/hashicorp/golang-lru"
-	"github.com/unistack-org/storage/cache"
+	"github.com/phuslu/lru"
 )
 
-type config struct {
-	Size int
+// errNotFound is returned by Get when a key is not present in the cache.
+var errNotFound = errors.New("failed")
+
+// CacheLRU is an in-memory cache backed by phuslu/lru.
+//
+// phuslu/lru is a sharded, pre-allocated LRU cache. It does not expose an
+// eviction callback, so OnEvict is accepted but not wired to the library.
+// It also has no purge method, so Purge rebuilds the underlying cache.
+type CacheLRU[K comparable, V any] struct {
+	size int
+	c    *lru.LRUCache[K, V]
 }
 
-type CacheLRU struct {
-	cfg *config
-	c   *hcache.Cache
+// NewLRU constructs a CacheLRU with the given capacity.
+func NewLRU[K comparable, V any](size int) *CacheLRU[K, V] {
+	return &CacheLRU[K, V]{
+		size: size,
+		c:    lru.NewLRUCache[K, V](size),
+	}
 }
 
-func init() {
-	cache.RegisterCache("memory-lru", &CacheLRU{})
-}
-
-func (c *CacheLRU) Configure(data interface{}) error {
-	//	var err error
-	/*
-		err = mapstructure.Decode(data, &c.cfg)
-		if err != nil {
-			return err
-		}
-	*/
-	c.cfg = &config{Size: data.(int)}
+// OnEvict is accepted for interface compatibility. phuslu/lru does not
+// support eviction callbacks, so the handler is intentionally ignored.
+func (c *CacheLRU[K, V]) OnEvict(func(K, V)) error {
 	return nil
 }
 
-func (c *CacheLRU) OnEvict(onEvict func(interface{}, interface{})) error {
-	var err error
-	c.c, err = hcache.NewWithEvict(c.cfg.Size, onEvict)
-	return err
-}
-
-func (c *CacheLRU) Peek(k interface{}) (interface{}, bool) {
-	return c.c.Peek(k)
-}
-
-func (c *CacheLRU) Purge() error {
-	c.c.Purge()
+// Purge rebuilds the underlying cache, dropping all entries.
+func (c *CacheLRU[K, V]) Purge() error {
+	c.c = lru.NewLRUCache[K, V](c.size)
 	return nil
 }
 
-func (c *CacheLRU) Size() int {
+func (c *CacheLRU[K, V]) Size() int {
 	return c.c.Len()
 }
 
-func (c *CacheLRU) Set(k interface{}, v interface{}) error {
-	if c.c.Add(k, v) {
-		return nil
-	}
-	return errors.New("failed")
-}
-
-func (c *CacheLRU) Del(k interface{}) error {
-	c.c.Remove(k)
+func (c *CacheLRU[K, V]) Set(k K, v V) error {
+	c.c.Set(k, v)
 	return nil
 }
 
-func (c *CacheLRU) Get(k interface{}) (interface{}, error) {
-	v, ok := c.c.Get(k)
-	if ok {
-		return v, nil
-	}
-	return v, errors.New("failed")
+func (c *CacheLRU[K, V]) Del(k K) error {
+	c.c.Delete(k)
+	return nil
 }
 
-func (c *CacheLRU) Keys() ([]interface{}, error) {
-	v := c.c.Keys()
+func (c *CacheLRU[K, V]) Get(k K) (V, error) {
+	v, ok := c.c.Get(k)
+	if !ok {
+		var zero V
+		return zero, errNotFound
+	}
 	return v, nil
 }
 
-func (c *CacheLRU) Exists(k interface{}) (bool, error) {
-	return c.c.Contains(k), nil
+func (c *CacheLRU[K, V]) Keys() ([]K, error) {
+	return c.c.AppendKeys(nil), nil
+}
+
+func (c *CacheLRU[K, V]) Exists(k K) (bool, error) {
+	_, ok := c.c.Peek(k)
+	return ok, nil
 }
