@@ -209,6 +209,8 @@ func main() {
 	flag.Var(&vubSpecs, "vub", "deprecated alias of -vhost-user-blk, repeatable")
 	vubQueues := flag.Int("vub-queues", 1, "vhost-user-blk request queues per export (num-queues)")
 	vubWorkers := flag.Int("vub-workers", 4, "vhost-user-blk concurrent in-flight requests per queue")
+	var nbdNetlinkSpecs exportFlag
+	flag.Var(&nbdNetlinkSpecs, "nbd-netlink", "standalone only (Linux): expose an export as a kernel NBD device via generic netlink (NBD_CMD_CONNECT) — no TCP, no nbd-client: spec name or name=devnum, repeatable; needs CAP_SYS_ADMIN and the nbd kernel module")
 	gogc := flag.Int("gogc", 0, "GOGC heap-growth percent (0 = runtime default 100; higher = fewer GC cycles, more memory)")
 	pinCPUs := flag.String("pin-cpus", "", "pin the daemon's main thread to this CPU set (Linux cpulist, e.g. \"0-7\"); threads created afterwards inherit the mask, so the whole process (rings, acceptors, GC) stays on the set — pair it with -gomaxprocs for NUMA locality; empty = scheduler default")
 	gomaxprocs := flag.Int("gomaxprocs", 0, "GOMAXPROCS (0 = runtime default = CPUs visible to the process); set it to the size of -pin-cpus so the Go scheduler never runs a worker on a CPU outside the set (cross-NUMA memory accesses)")
@@ -891,6 +893,12 @@ func main() {
 			<-ctx.Done()
 			vm.closeAll()
 		}()
+	}
+
+	if len(nbdNetlinkSpecs) > 0 {
+		if err := startNBDNetlink(ctx, logger, es, nbdNetlinkSpecs, *trim, *writeZeroes); err != nil {
+			logger.Fatalf("nbd-netlink: %v", err)
+		}
 	}
 
 	serve(ctx, logger, *listen, *listenUnix, *reusePort, nil, nbd.ServerOptions{

@@ -1,6 +1,7 @@
 package nbd
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -538,6 +539,52 @@ func TestUnixSocketServer(t *testing.T) {
 		t.Fatalf("flush err = %d", e)
 	}
 	cl.disconnect(t)
+}
+
+// TestServeConn exercises the netlink path's entry point: a pre-established
+// connection served in transmission mode with simple replies and no
+// handshake. net.Pipe gives an in-memory conn pair, so this runs on any
+// platform (the kernel netlink side is Linux-only, but ServeConn is not).
+func TestServeConn(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "vol0.img")
+	b, err := NewFileBackend(file, 64<<20)
+	if err != nil {
+		t.Fatalf("backend: %v", err)
+	}
+	t.Cleanup(func() { b.Close() })
+	srv := NewServer([]*Export{{Name: "vol0", Backend: b}}, ServerOptions{})
+	t.Cleanup(func() { srv.Close() })
+
+	clientConn, serverConn := net.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- srv.ServeConn(serverConn, "vol0") }()
+
+	cl := &client{conn: clientConn, br: &bufioReader{c: clientConn}, pending: map[uint64]uint32{}}
+	t.Cleanup(func() { clientConn.Close() })
+
+	// No handshake: go straight to transmission.
+	payload := make([]byte, 4096)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	if e := cl.write(t, 0, payload); e != ErrOK {
+		t.Fatalf("write err = %d", e)
+	}
+	got, e := cl.read(t, 0, 4096)
+	if e != ErrOK {
+		t.Fatalf("read err = %d", e)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("read data mismatch")
+	}
+	if e := cl.flush(t); e != ErrOK {
+		t.Fatalf("flush err = %d", e)
+	}
+	cl.disconnect(t)
+	if err := <-done; err != nil {
+		t.Fatalf("ServeConn: %v", err)
+	}
 }
 
 func TestExportNameLegacy(t *testing.T) {

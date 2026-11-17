@@ -493,6 +493,59 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 }
 
+// ServeConn serves a single pre-established connection in transmission mode
+// with simple replies, skipping the NBD handshake. It is used by the netlink
+// path (pkg/nbd/genl), where the kernel has already configured the device and
+// speaks raw NBD over a socketpair end — there is no handshake to negotiate.
+//
+// The connection is closed when the transmission ends.
+func (s *Server) ServeConn(conn net.Conn, exportName string) error {
+	defer conn.Close()
+	if os.Getenv("SDS_NBD_TRACE") == "1" {
+		conn = traceConn{conn}
+	}
+	e, ok := s.getExport(exportName)
+	if !ok {
+		return fmt.Errorf("nbd: ServeConn: export %q not found", exportName)
+	}
+	cs := &connState{
+		conn: conn,
+		br:   bufio.NewReaderSize(conn, 64*1024),
+		bw:   bufio.NewWriterSize(conn, 128*1024),
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		tc.SetNoDelay(true)
+	}
+	// Enter transmission directly: no handshake, simple replies.
+	if err := s.enterTransmission(cs, e, false); err != nil {
+		return err
+	}
+	defer func() {
+		s.mu.Lock()
+		cs.exp.conns--
+		s.mu.Unlock()
+	}()
+	s.logf("nbd: %s serving export %q via pre-established conn (size=%d)",
+		conn.RemoteAddr(), exportName, cs.size.Load())
+	// The kernel netlink client tags requests per handle and benefits from
+	// concurrent backend work, so always use the pipelined loop (the
+	// !cs.structured branches emit simple replies).
+	cs.workers = s.opts.MaxReadWorkers
+	if cs.workers <= 0 {
+		cs.workers = defaultReadWorkers
+	}
+	cs.sem = make(chan struct{}, cs.workers)
+	err := s.transmissionPipelined(cs)
+	cs.wg2.Wait()
+	if err == nil {
+		err = cs.wErr
+	}
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+		s.logf("nbd: %s ServeConn transmission ended: %v", conn.RemoteAddr(), err)
+	}
+	return err
+}
+
 // readn is a helper reading exactly len(p) bytes.
 func (cs *connState) readn(p []byte) error {
 	_, err := io.ReadFull(cs.br, p)
@@ -1343,6 +1396,12 @@ func (cs *connState) writeStructuredReply(handle uint64, code uint32, msg string
 		err = writeSimpleReply(cs.bw, handle, code)
 		if err == nil && code == ErrOK && len(data) > 0 {
 			_, err = cs.bw.Write(data)
+		}
+		// A simple-reply client (the kernel nbd driver over netlink) sends
+		// a request and blocks on its reply, so the reply must reach the
+		// wire now — flush, unlike the structured path which batches.
+		if err == nil {
+			err = cs.bw.Flush()
 		}
 	case code != ErrOK:
 		err = writeStructuredErrorChunk(cs.bw, handle, code, msg)
