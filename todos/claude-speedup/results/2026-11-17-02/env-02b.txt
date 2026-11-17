@@ -1,0 +1,7 @@
+budget=M cpus=8-15,40-47 ncpu=16 mem=8G runtime=30 ramp=5 reps=3
+step=02b (NBD unix-socket + multi-connection) col=ours-nbd extra=-local-direct-call
+NBDUNIX=1 (daemon -listen-unix /run/unistord/nbd.sock; nbd-client -u /run/unistord/nbd.sock)
+NBDCONNS=8 (nbd-client -C 8; patched /usr/local/bin/nbd-client)
+binary: /usr/local/bin/unistord-cmp (cross-compiled, includes -listen-unix)
+data: /mnt/sdsdata/bench/{meta,osd0,osd1,osd2,map.txt} 3 OSD rep 3 64PG vol0 6GB
+integrity: verify02d 1G random pattern roundtrip via NBD (N=8, unix) — cmp identical (PASS)

@@ -1,0 +1,12 @@
+### budget M  (step 02a: NBD multi-connection, N=2, -local-direct-call)
+job                                         ours-nbd
+                      IOPS|MBps  p99us  cores  /core
+randread4k-qd1           971!    1090   0.16     5909
+randread4k-qd128       40630     5341   3.03    13394
+randwrite4k-qd1          3255     1057   1.36     2399
+randwrite4k-qd128      38858     6324   6.33     6140
+read1m-qd16              841    36438   1.76      479
+write1m-qd16             448!   44827   2.63      170
+ours-nbd: mem_peak=256937984
+
+'!' = spread between the 3 repetitions > 20%; 1m jobs are MB/s; cores = slice CPU / wall time.

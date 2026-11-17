@@ -1,0 +1,20 @@
+### budget M  (step 02b: NBD unix-socket + N=8, -local-direct-call)
+job                                         ours-nbd
+                      IOPS|MBps  p99us  cores  /core
+randread4k-qd1          1295!    1204   0.22     5953
+randread4k-qd128       99712     2638   5.29    18859
+randwrite4k-qd1         3291     1188   1.29     2541
+randwrite4k-qd128      54880     4145   7.21     7607
+read1m-qd16             1372    23986   2.29      600
+write1m-qd16             377    46924   2.64      143
+ours-nbd: mem_peak=262475776
+
+'!' = spread between the 3 repetitions > 20%; 1m jobs are MB/s; cores = slice CPU / wall time.
+
+Per-rep (raw fio JSON, M/ours-nbd):
+randread4k-qd128:  r1=103929  r2=99712  r3=98499  (mean ~100713)
+randwrite4k-qd128: r1=55413   r2=47343  r3=54880  (mean ~52545)
+read1m-qd16:       r1=1217    r2=1397   r3=1372   (mean ~1329)
+write1m-qd16:      r1=377.3   r2=370.1  r3=420.8  (mean ~389 MB/s)
+randread4k-qd1:    r1=485     r2=1295   r3=1304   (r1 outlier, low)
+randwrite4k-qd1:   r1=3271    r2=3291   r3=3306   (mean ~3289)

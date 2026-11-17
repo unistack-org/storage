@@ -1,0 +1,5 @@
+budget=M cpus=8-15,40-47 ncpu=16 mem=8G runtime=30 ramp=5 reps=3
+step=02a (NBD multi-connection) col=ours-nbd extra=-local-direct-call
+NBDCONNS tested: 2, 4, 8 (nbd-client -C N; patched /usr/local/bin/nbd-client)
+binary: /usr/local/bin/unistord-cmp (cross-compiled, includes -listen-unix)
+data: /mnt/sdsdata/bench/{meta,osd0,osd1,osd2,map.txt} 3 OSD rep 3 64PG vol0 6GB
