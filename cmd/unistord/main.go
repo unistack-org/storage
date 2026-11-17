@@ -170,7 +170,7 @@ func parseQoSNamed(spec string) (name, rates string, err error) {
 func main() {
 	var exports exportFlag
 	listen := flag.String("listen", ":10809", "TCP address to listen on")
-	listenUnix := flag.String("listen-unix", "", "also serve NBD on this unix domain socket path (in addition to -listen); the parent directory is created 0750 and the socket 0660; empty = off")
+	listenUnix := flag.String("listen-unix", "/run/unistord/nbd.sock", "also serve NBD on this unix domain socket path (in addition to -listen); the parent directory is created 0750 and the socket 0660; empty = off; if the socket cannot be created the daemon logs a warning and continues with TCP only")
 	exportDir := flag.String("export-dir", "", "base directory for relative -export image paths")
 	trim := flag.Bool("trim", true, "advertise and handle TRIM (punches holes: Linux fallocate, darwin APFS F_PUNCHHOLE)")
 	writeZeroes := flag.Bool("write-zeroes", true, "advertise and handle WRITE_ZEROES")
@@ -943,10 +943,15 @@ func serve(ctx context.Context, logger *log.Logger, listen, listenUnix string, r
 	if listenUnix != "" {
 		unixLn, err := listenUnixSocket(listenUnix)
 		if err != nil {
-			logger.Fatalf("listen-unix %s: %v", listenUnix, err)
+			// Non-fatal: the unix socket is an additional connection
+			// path, not the only one. If it cannot be created (e.g. the
+			// path is not writable under a hardened unit), keep serving
+			// over TCP rather than crashing the daemon.
+			logger.Printf("listen-unix %s: %v (continuing with TCP only)", listenUnix, err)
+		} else {
+			lns = append(lns, unixLn)
+			logger.Printf("listening on unix %s", listenUnix)
 		}
-		lns = append(lns, unixLn)
-		logger.Printf("listening on unix %s", listenUnix)
 	}
 
 	go func() {

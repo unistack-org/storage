@@ -23,15 +23,21 @@ NBDUNIX_SOCK=/run/unistord/nbd.sock
 up() {
   local mode=$1
   slice_setup $SLICE
-  local unixflag=""
-  [ "$NBDUNIX" = 1 ] && unixflag="-listen-unix $NBDUNIX_SOCK"
+  local -a unixflag
+  if [ "$NBDUNIX" = 1 ]; then
+    unixflag=(-listen-unix "$NBDUNIX_SOCK")
+  else
+    # -listen-unix now defaults to a path; disable it explicitly so the
+    # TCP baseline does not create an unused socket.
+    unixflag=(-listen-unix "")
+  fi
   log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES, nbdunix=$NBDUNIX)"
   sudo -n systemd-run --quiet --slice=$SLICE --unit=bench-ours-d \
     --working-directory=/mnt/sdsdata/bench -p KillSignal=SIGTERM -p TimeoutStopSec=60 \
     -E GOMAXPROCS=$NCPU \
     $BIN -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 \
     -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues $QUEUES \
-    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 $unixflag $EXTRA
+    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 "${unixflag[@]}" $EXTRA
   for i in $(seq 1 60); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:6061/debug/pprof/ && break; sleep 1; done
   check_affinity bench-ours-d | tee $RES/ours-affinity-$mode.txt
   if [ "$mode" = vduse ]; then
