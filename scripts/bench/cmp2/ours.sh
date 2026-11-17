@@ -9,19 +9,29 @@ CTL=/usr/local/bin/unistorctl-cmp
 META=/mnt/sdsdata/bench/meta   # unistorctl must point at the daemon's meta dir (default /var/lib/unistord/meta is not writable by the bench user)
 QUEUES=${QUEUES:-4}
 EXTRA=${EXTRA:-}          # extra unistord flags for the step under test
-# NB: nbd-client 3.27.1 (Fedora 44) has no -C flag (added in 3.30+); passing it
-# makes it segfault in strtoll. 1 connection is the default, so we omit -C.
+# NBDCONNS: number of NBD connections (nbd-client -C). 1 = default (no -C).
+# The system nbd-client 3.27.1 (Fedora 44) has no -C flag and segfaults on it,
+# so a patched nbd-client (main branch, -C fixed) is installed at
+# /usr/local/bin/nbd-client and takes PATH precedence.
+NBDCONNS=${NBDCONNS:-1}
+# NBDUNIX: 1 = also serve NBD on a unix domain socket and connect nbd-client
+# over it (nbd-client -u <sock>) instead of TCP. Exercises the -listen-unix
+# daemon flag (step 02b).
+NBDUNIX=${NBDUNIX:-0}
+NBDUNIX_SOCK=/run/unistord/nbd.sock
 
 up() {
   local mode=$1
   slice_setup $SLICE
-  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES)"
+  local unixflag=""
+  [ "$NBDUNIX" = 1 ] && unixflag="-listen-unix $NBDUNIX_SOCK"
+  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES, nbdunix=$NBDUNIX)"
   sudo -n systemd-run --quiet --slice=$SLICE --unit=bench-ours-d \
     --working-directory=/mnt/sdsdata/bench -p KillSignal=SIGTERM -p TimeoutStopSec=60 \
     -E GOMAXPROCS=$NCPU \
     $BIN -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 \
     -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues $QUEUES \
-    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 $EXTRA
+    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 $unixflag $EXTRA
   for i in $(seq 1 60); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:6061/debug/pprof/ && break; sleep 1; done
   check_affinity bench-ours-d | tee $RES/ours-affinity-$mode.txt
   if [ "$mode" = vduse ]; then
@@ -31,7 +41,17 @@ up() {
     ls /sys/block/vda/mq/ | wc -l | xargs echo "vda hw queues:" | tee -a $RES/ours-affinity-$mode.txt
   else
     $CTL -meta-dir $META export create vol0 2>&1 | tee $RES/ours-export.txt
-    sudo -n nbd-client 127.0.0.1 10809 /dev/nbd0 -N vol0 2>&1 | tail -2
+    local conns=""
+    [ "$NBDCONNS" -gt 1 ] 2>/dev/null && conns="-C $NBDCONNS"
+    local target
+    if [ "$NBDUNIX" = 1 ]; then
+      target="-u $NBDUNIX_SOCK"
+      log "ours: nbd-client unix=$NBDUNIX_SOCK conns=$NBDCONNS"
+    else
+      target="127.0.0.1 10809"
+      log "ours: nbd-client tcp conns=$NBDCONNS"
+    fi
+    sudo -n nbd-client $target /dev/nbd0 -N vol0 $conns 2>&1 | tail -2
     for i in $(seq 1 20); do [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 1; done
     [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] || { log "ours: /dev/nbd0 not up"; return 1; }
   fi

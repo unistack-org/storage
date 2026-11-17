@@ -40,6 +40,13 @@ func newClient(t testing.TB, addr string) *client {
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+	return newClientConn(t, c)
+}
+
+// newClientConn wraps an already-established connection (any network, e.g.
+// unix) and runs the NBD handshake. The caller's conn is closed on cleanup.
+func newClientConn(t testing.TB, c net.Conn) *client {
+	t.Helper()
 	t.Cleanup(func() { c.Close() })
 	cl := &client{conn: c, br: &bufioReader{c: c}, pending: map[uint64]uint32{}}
 	cl.handshake(t)
@@ -459,6 +466,77 @@ func TestHandshakeListGoReadWriteFlush(t *testing.T) {
 		t.Fatalf("read past EOF err = %d, want EINVAL", e)
 	}
 
+	cl.disconnect(t)
+}
+
+// TestUnixSocketServer verifies the server works over a unix domain socket,
+// not just TCP: handshake, LIST, GO, write/read roundtrip, flush, disconnect.
+func TestUnixSocketServer(t *testing.T) {
+	const size = 1 << 20
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "nbd.sock")
+	b, err := NewFileBackend(filepath.Join(dir, "vol0.img"), size)
+	if err != nil {
+		t.Fatalf("backend: %v", err)
+	}
+	t.Cleanup(func() { b.Close() })
+	srv := NewServer([]*Export{{Name: "vol0", Backend: b}}, ServerOptions{})
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, net.ErrClosed) {
+			// server closed
+		}
+	}()
+	t.Cleanup(func() { srv.Close() })
+
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatalf("dial unix: %v", err)
+	}
+	cl := newClientConn(t, c)
+
+	replies := cl.option(t, optList, nil)
+	var names []string
+	for _, r := range replies {
+		if r.typ == repServer && len(r.data) >= 4 {
+			n := binary.BigEndian.Uint32(r.data[:4])
+			names = append(names, string(r.data[4:4+n]))
+		}
+	}
+	if len(names) != 1 || names[0] != "vol0" {
+		t.Fatalf("LIST = %v, want [vol0]", names)
+	}
+
+	cl.goExport(t, "vol0")
+	if cl.size != size {
+		t.Fatalf("size = %d, want %d", cl.size, size)
+	}
+
+	payload := make([]byte, 4096)
+	for i := range payload {
+		payload[i] = byte(i * 7)
+	}
+	if e := cl.write(t, 4096, payload); e != ErrOK {
+		t.Fatalf("write err = %d", e)
+	}
+	data, e := cl.read(t, 4096, 4096)
+	if e != ErrOK {
+		t.Fatalf("read err = %d", e)
+	}
+	if len(data) != 4096 {
+		t.Fatalf("read len = %d, want 4096", len(data))
+	}
+	for i := range data {
+		if data[i] != payload[i] {
+			t.Fatalf("read data mismatch at %d", i)
+		}
+	}
+	if e := cl.flush(t); e != ErrOK {
+		t.Fatalf("flush err = %d", e)
+	}
 	cl.disconnect(t)
 }
 

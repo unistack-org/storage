@@ -170,6 +170,7 @@ func parseQoSNamed(spec string) (name, rates string, err error) {
 func main() {
 	var exports exportFlag
 	listen := flag.String("listen", ":10809", "TCP address to listen on")
+	listenUnix := flag.String("listen-unix", "", "also serve NBD on this unix domain socket path (in addition to -listen); the parent directory is created 0750 and the socket 0660; empty = off")
 	exportDir := flag.String("export-dir", "", "base directory for relative -export image paths")
 	trim := flag.Bool("trim", true, "advertise and handle TRIM (punches holes: Linux fallocate, darwin APFS F_PUNCHHOLE)")
 	writeZeroes := flag.Bool("write-zeroes", true, "advertise and handle WRITE_ZEROES")
@@ -818,7 +819,7 @@ func main() {
 		if admin != nil {
 			go admin.replayExports(ctx)
 		}
-		serve(ctx, logger, *listen, *reusePort, hub, nbd.ServerOptions{
+		serve(ctx, logger, *listen, *listenUnix, *reusePort, hub, nbd.ServerOptions{
 			MaxConnections:    *maxConns,
 			MaxReadWorkers:    *readWorkers,
 			Logger:            logger,
@@ -892,7 +893,7 @@ func main() {
 		}()
 	}
 
-	serve(ctx, logger, *listen, *reusePort, nil, nbd.ServerOptions{
+	serve(ctx, logger, *listen, *listenUnix, *reusePort, nil, nbd.ServerOptions{
 		MaxConnections:    *maxConns,
 		MaxReadWorkers:    *readWorkers,
 		Logger:            logger,
@@ -904,7 +905,30 @@ func main() {
 
 // serve runs the NBD server until ctx is cancelled. hub (nullable) is
 // bound to the server so the admin API can manage exports at runtime.
-func serve(ctx context.Context, logger *log.Logger, listen string, reusePort int, hub *exportHub, opts nbd.ServerOptions, es []*nbd.Export) {
+// listenUnixSocket creates the parent directory (0750) if needed, removes a
+// stale socket file, and listens on a unix domain socket with 0660 perms.
+func listenUnixSocket(path string) (net.Listener, error) {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return nil, err
+		}
+	}
+	// Remove a stale socket left by a previous (possibly crashed) run.
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+func serve(ctx context.Context, logger *log.Logger, listen, listenUnix string, reusePort int, hub *exportHub, opts nbd.ServerOptions, es []*nbd.Export) {
 	srv := nbd.NewServer(es, opts)
 	if hub != nil {
 		hub.setNBD(srv)
@@ -915,6 +939,15 @@ func serve(ctx context.Context, logger *log.Logger, listen string, reusePort int
 		logger.Fatalf("listen %s: %v", listen, err)
 	}
 	logger.Printf("listening on %s (%d listener(s))", lns[0].Addr(), len(lns))
+
+	if listenUnix != "" {
+		unixLn, err := listenUnixSocket(listenUnix)
+		if err != nil {
+			logger.Fatalf("listen-unix %s: %v", listenUnix, err)
+		}
+		lns = append(lns, unixLn)
+		logger.Printf("listening on unix %s", listenUnix)
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -931,6 +964,11 @@ func serve(ctx context.Context, logger *log.Logger, listen string, reusePort int
 
 	if err := srv.ServeListeners(lns); err != nil && ctx.Err() == nil {
 		logger.Fatalf("serve: %v", err)
+	}
+	if listenUnix != "" {
+		if err := os.Remove(listenUnix); err != nil && !os.IsNotExist(err) {
+			logger.Printf("remove unix socket %s: %v", listenUnix, err)
+		}
 	}
 	// Drain the exports after the server stops: the store backend
 	// fsyncs every object file it holds, the file backend syncs its
