@@ -88,6 +88,13 @@ unistorctl vol create -pool ssd vm0 100G             # том наследует
 unistorctl export create vm0                          # NBD; -type vduse|vhost-user-blk
 ```
 
+NBD-экспорт поддерживает несколько соединений: `nbd-client -C N` (N — число
+соединений, по умолчанию 1) раскладывает I/O по нескольким соединениям и
+поднимает случайное чтение; демон уже объявляет `CAN_MULTI_CONN`, клиентской
+стороны достаточно. Опционально: `unistord -listen-unix /run/unistord/nbd.sock`
++ `nbd-client -u /run/unistord/nbd.sock` — NBD по unix-сокету вместо TCP
+(флаг по умолчанию выключен).
+
 В кластерном режиме `-export` нет: экспорт — объект времени работы
 (`unistorctl export create` / REST `POST /v1/exports`), записи о нём
 хранятся в meta и воспроизводятся после рестарта демона. `-export`

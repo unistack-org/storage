@@ -1736,7 +1736,7 @@ osd ls | osd add <id> <addr> [-data P] [-uuid U] [-device D] | osd out <id> | os
 map dump [-format raw|text|json|yaml|binary] | map check [file] [-pg-num n] [-replicas n] [-rule r] | map publish <file> [-epoch n] [-force] [-pg-num n] [-replicas n] [-rule r] | map reweight <id> <w>
 vacuum [ls|run [vol]]  (M1.4: free deleted volumes' objects; run <vol> = targeted tombstone, live volume = punch out all-zero objects)
 recovery ls | recovery check <vol> | recovery run <vol> [-iops N] [-bps B]
-export create <volume> [-type nbd|vduse|vhost-user-blk] [-devname N] [-ro] [-http URL] [-token T]  (attach a volume to a running unistord; -type vub is accepted as a shorthand)
+export create <volume> [-type nbd|vduse|vhost-user-blk] [-devname N] [-ro] [-http URL] [-token T]  (attach a volume to a running unistord; -type vub is accepted as a shorthand; nbd: multi-connection via nbd-client -C N, optional)
 export ls [-json] [-http URL] [-token T]  (live exports per type)
 export rm <name> [-type nbd|vduse|vhost-user-blk] [-http URL] [-token T]  (detach; 409 when in use; -type vub accepted)
 status [-http URL]  (reads unistord admin /v1/status; default http://127.0.0.1:8443)
