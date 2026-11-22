@@ -553,6 +553,9 @@ func (s *Server) handle(c net.Conn, life *connLife) {
 		if err := s.replyRW(wr, rw, &resp, out); err != nil {
 			return
 		}
+		// Release a large payload buffer now that the reply is in the
+		// bufio writer (which copied it); getBuf reallocates on demand.
+		rw.releaseLargeBufs()
 		// Lazy flush: if the client has already pipelined more requests
 		// into the socket, our buffered reply will leave with the write
 		// syscall that services them, so an explicit flush now is one
@@ -720,6 +723,11 @@ func (s *Server) flushBatchReads(ctx context.Context, wr *bufio.Writer, rd *bufi
 		return true
 	}
 	rw.reads = rw.reads[:0]
+	// Release the batch destination buffer once every reply has been
+	// written to wr (bufio copies the payload), so a burst of large reads
+	// doesn't pin the peak RSS for the connection's lifetime. readBuf
+	// reallocates on the next batch.
+	defer rw.releaseLargeBufs()
 	m := s.Metrics
 
 	if anyOrder {
@@ -850,6 +858,12 @@ func (s *Server) runBatchReads(ctx context.Context, backend Backend, rw *connRW,
 	}()
 }
 
+// keepConnBuf is the cap above which a per-connection payload buffer is
+// released back to the GC once it is no longer in use. A burst of large
+// reads/writes would otherwise pin the peak RSS for the whole life of the
+// connection; getBuf/readBuf reallocate on the next large op.
+const keepConnBuf = 1 << 20
+
 // connRW holds per-connection reusable wire buffers (see handle).
 type connRW struct {
 	rh  []byte // request header scratch
@@ -881,6 +895,21 @@ func (rw *connRW) readBuf(n int) []byte {
 	}
 	rw.rb = make([]byte, (n+4095)&^4095)
 	return rw.rb[:n]
+}
+
+// releaseLargeBufs drops any payload buffer that has grown past
+// keepConnBuf so a burst of large I/O doesn't pin the peak RSS for the
+// connection's lifetime. Both buffers are reallocated on demand by
+// getBuf/readBuf; releasing one that is already small (or unused) is a
+// no-op, so this is safe to call from either the single-request path or
+// the batch path.
+func (rw *connRW) releaseLargeBufs() {
+	if cap(rw.b) > keepConnBuf {
+		rw.b = nil
+	}
+	if cap(rw.rb) > keepConnBuf {
+		rw.rb = nil
+	}
 }
 
 // throttle charges the QoS limiters for one request: the disk
