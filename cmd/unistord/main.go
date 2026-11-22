@@ -38,6 +38,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -388,6 +389,22 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+
+	// quiesceWG bounds the SIGTERM/SIGINT drain: every VDUSE/VUB manager
+	// registers its closeAll here, and main() waits for all of them after
+	// serve() returns. Without this the quiesce goroutines were
+	// fire-and-forget, so the process could exit before the devices were
+	// quiesced (used ring written, IRQ injected) and the kernel's
+	// `vdpa dev del` then waited on a queue that was never drained.
+	var quiesceWG sync.WaitGroup
+	quiesce := func(f func()) {
+		quiesceWG.Add(1)
+		go func() {
+			defer quiesceWG.Done()
+			<-ctx.Done()
+			f()
+		}()
+	}
 
 	// Reload lifecycle: SIGHUP re-applies everything the daemon can
 	// adopt at runtime - the certificate material and the declarative
@@ -795,10 +812,7 @@ func main() {
 			}); err != nil {
 				logger.Fatalf("vduse: %v", err)
 			}
-			go func() {
-				<-ctx.Done()
-				vdm.closeAll()
-			}()
+			quiesce(vdm.closeAll)
 		}
 		if len(vubSpecs) > 0 {
 			if err := bootClusterDevices(ctx, ms, "vhost-user-blk", vubSpecs, qosMap, logger, func(volume, name, socket string, readOnly bool) (bool, error) {
@@ -812,10 +826,7 @@ func main() {
 			}); err != nil {
 				logger.Fatalf("vub: %v", err)
 			}
-			go func() {
-				<-ctx.Done()
-				vubm.closeAll()
-			}()
+			quiesce(vubm.closeAll)
 		}
 		// -nbd-netlink in cluster mode: each spec names a cluster volume
 		// (not a -export, which is standalone-only) and is exposed as a
@@ -843,6 +854,7 @@ func main() {
 			EnableWriteZeroes: *writeZeroes,
 			TLSServerConfig:   tlsNBDServer,
 		}, es)
+		quiesceWG.Wait()
 		return
 	}
 
@@ -891,9 +903,11 @@ func main() {
 	}
 
 	if len(vduseSpecs) > 0 {
-		if _, err := startVDUSE(ctx, logger, es, vduseSpecs, *trim, *writeZeroes, *vduseReadAhead, *vduseReadAheadWindow, *vduseQueues); err != nil {
+		vdm, err := startVDUSE(ctx, logger, es, vduseSpecs, *trim, *writeZeroes, *vduseReadAhead, *vduseReadAheadWindow, *vduseQueues)
+		if err != nil {
 			logger.Fatalf("vduse: %v", err)
 		}
+		quiesce(vdm.closeAll)
 	}
 
 	if len(vubSpecs) > 0 {
@@ -903,10 +917,7 @@ func main() {
 		if err != nil {
 			logger.Fatalf("vub: %v", err)
 		}
-		go func() {
-			<-ctx.Done()
-			vm.closeAll()
-		}()
+		quiesce(vm.closeAll)
 	}
 
 	if len(nbdNetlinkSpecs) > 0 {
@@ -923,6 +934,7 @@ func main() {
 		EnableWriteZeroes: *writeZeroes,
 		TLSServerConfig:   tlsNBDServer,
 	}, es)
+	quiesceWG.Wait()
 }
 
 // serve runs the NBD server until ctx is cancelled. hub (nullable) is

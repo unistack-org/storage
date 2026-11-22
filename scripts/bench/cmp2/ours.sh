@@ -86,18 +86,27 @@ up() {
 down() {
   local mode=$1
   log "ours: down ($mode)"
-  if [ "$mode" = vduse ]; then
-    sudo -n timeout 60 vdpa dev del sds-vol2 || log "ours: vdpa dev del failed/timed out"
-  elif [ "$mode" = netlink ]; then
+  if [ "$mode" = netlink ]; then
     # No nbd-client and no export to remove: stopping the daemon cancels its
     # ctx, which disconnects the netlink device and closes the socketpair.
     :
-  else
+  elif [ "$mode" = nbd ]; then
+    # Disconnect the client and drop the export before the daemon stops
+    # (NBD has its own graceful drain in serve()).
     sudo -n nbd-client -d /dev/nbd0 2>/dev/null || true
     $CTL -meta-dir $META export rm vol0 >/dev/null 2>&1 || true
   fi
+  # Stop the daemon BEFORE detaching the VDUSE device: SIGTERM now quiesces
+  # every VDUSE/VUB device synchronously (used ring written, IRQ injected,
+  # guest block queue drained) before the process exits, so by the time
+  # `vdpa dev del` runs the block queue is empty and
+  # blk_mq_freeze_queue_wait returns immediately instead of D-state-hanging
+  # on a queue that was never drained.
   sudo -n systemctl stop bench-ours-d 2>/dev/null
   sudo -n systemctl reset-failed bench-ours-d 2>/dev/null
+  if [ "$mode" = vduse ]; then
+    sudo -n timeout 60 vdpa dev del sds-vol2 || log "ours: vdpa dev del failed/timed out"
+  fi
   sudo -n systemctl stop $SLICE 2>/dev/null
   sudo -n journalctl -u bench-ours-d --no-pager --since "-3h" 2>/dev/null \
     | grep -vE "connected export" | tail -40 > $RES/ours-journal-$mode.txt

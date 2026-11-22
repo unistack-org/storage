@@ -253,16 +253,15 @@ func (m *vduseManager) closeAll() {
 }
 
 // startVDUSE is the boot entry point kept for main.go: it wires the
-// manager and starts the -vduse specs.
+// manager and starts the -vduse specs. The caller (main) registers the
+// manager's closeAll with the shutdown coordinator, so the quiesce is
+// synchronous and bounded on SIGTERM — startVDUSE does not spawn its own
+// closeAll goroutine (that would double-close the devices).
 func startVDUSE(ctx context.Context, logger *log.Logger, es []*nbd.Export, specs []string, trim, writeZeroes, readAhead bool, readAheadWindow, queues int) (*vduseManager, error) {
 	m := newVDUSEManager(logger, vduseFlags{Trim: trim, WriteZeroes: writeZeroes, ReadAhead: readAhead, ReadAheadWindow: readAheadWindow, Queues: queues})
 	if err := m.start(ctx, es, specs); err != nil {
 		return nil, err
 	}
-	go func() {
-		<-ctx.Done()
-		m.closeAll()
-	}()
 	return m, nil
 }
 
