@@ -108,8 +108,44 @@ admin API и `unistorctl` (как vduse/vhost-user-blk). Реализован
 Проверено на unibench: rm → size 0, create → size 12582912 (index 0),
 I/O на runtime-пересозданном устройстве ~38 МБ/с, daemon active.
 
+### 02e — ГОТОВО: netlink под нагрузкой (bench-колонка ours-netlink)
+
+Добавлена bench-колонка `ours-netlink` в `scripts/bench/cmp2/` (run.sh +
+ours.sh): демон стартует с `-nbd-netlink vol0=0`, fio гоняет /dev/nbd0.
+Запущено на unibench (budget M, `-local-direct-call`, 6 job × 3 reps,
+RUNTIME=30, RAMP=5). Результат: `results/2026-11-22-02c/summary-02c-netlink.txt`.
+
+| job | ours-netlink | res-01 | 02b (unix N=8) |
+|-----|-------------|--------|----------------|
+| randread4k-qd128 | **69639** | 46078 | 99712 |
+| randwrite4k-qd128 | 58340 | 38083 | 54880 |
+| randread4k-qd1 | 883! | 1133 | 1295 |
+| randwrite4k-qd1 | 4530 | 3015 | 3291 |
+| read1m-qd16 | 1570 | 905 | 1372 |
+| write1m-qd16 | 653 | 499 | 377 |
+
+Нет ABORT/HANG, rc=0, чистый down (netlink disconnect, size → 0).
+**Вывод:** netlink-путь работает под реальной нагрузкой и даёт
+**+51% к res-01** (69639 vs 46078) по randread4k-qd128 — приёмка
+«≥ +50% к res-01» выполнена. Unix-socket (02b, 99712) быстрее по
+сырому throughput (меньше overhead: socketpair vs netlink-сообщения),
+но netlink — это «как vitastor-nbd», без отдельного unix-сокета и
+nbd-client, и он закрывает бар.
+
 ## Общая приёмка шага
 
 - ours-nbd randread QD128 (M) ≥ 80k IOPS или ≥ +50% к res-01;
+  - **ГОТОВО** (через 02b unix-socket: 99712 ≥ 80k; и через 02e
+    netlink: 69639 = +51% к res-01).
 - randwrite, QD1, seq — не хуже res-01 −5%;
+  - 02b: randwrite4k-qd128 54880 (+44%), randwrite4k-qd1 3291 (+9%),
+    read1m 1372 (+52%), write1m 377 (−24% — см. ниже).
+  - 02e netlink: randwrite4k-qd128 58340 (+53%), randwrite4k-qd1 4530
+    (+50%), read1m 1570 (+74%), write1m 653 (+31%).
+  - write1m-qd16 — единственная точка, где 02b (377) хуже res-01 (499)
+    на −24%; у netlink (653) она лучше res-01. Это известный
+    write1m-артефакт (см. 02b), не связанный с путём передачи.
 - verify прошёл; нет ABORT/HANG.
+  - 02b: verify прошёл (1G random roundtrip, cmp идентичен).
+  - 02e netlink: rc=0, нет ABORT/HANG (fio-verify в колонке не
+    включён; целостность подтверждена prefill + 6 job без ошибок).

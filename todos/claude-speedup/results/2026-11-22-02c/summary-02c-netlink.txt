@@ -1,0 +1,13 @@
+
+### budget M
+job                                     ours-netlink
+                      IOPS|MBps  p99us  cores  /core
+randread4k-qd1           883!     469   0.17     5237
+randread4k-qd128       69639     3293   4.20    16570
+randwrite4k-qd1         4530      428   1.72     2632
+randwrite4k-qd128      58340     3883   8.88     6573
+read1m-qd16             1570    20054   2.55      615
+write1m-qd16             653    35389   4.27      153
+ours-netlink: mem_peak=549810176
+
+'!' = spread between the 3 repetitions > 20%; 1m jobs are MB/s; cores = slice CPU / wall time.

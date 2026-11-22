@@ -1,0 +1,20 @@
+Nov 22 10:30:46 localhost systemd[1]: Started bench-ours-d.service - [systemd-run] /usr/local/bin/unistord-cmp -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues 4 -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 -listen-unix "" -nbd-netlink vol0=0.
+Nov 22 10:30:46 localhost unistord-cmp[2795175]: 2026/11/22 10:30:46 unistord: flag -cluster is deprecated, it is the same as -meta-dir (meta)
+Nov 22 10:30:46 localhost unistord-cmp[2795175]: 2026/11/22 10:30:46 unistord: pprof on 127.0.0.1:6061
+Nov 22 10:30:46 localhost unistord-cmp[2795175]: 2026/11/22 10:30:46 unistord: admin http on 127.0.0.1:8443
+Nov 22 10:30:46 localhost unistord-cmp[2795175]: 2026/11/22 10:30:46 unistord: osd 2: osd: fence raised to epoch 1
+Nov 22 10:30:46 localhost unistord-cmp[2795175]: 2026/11/22 10:30:46 unistord: osd 0: osd: fence raised to epoch 1
+Nov 22 10:30:46 localhost unistord-cmp[2795175]: 2026/11/22 10:30:46 unistord: osd 1: osd: fence raised to epoch 1
+Nov 22 10:30:47 localhost unistord-cmp[2795175]: 2026/11/22 10:30:47 unistord: local-direct-call enabled for 3 hosted OSD(s)
+Nov 22 10:30:47 localhost unistord-cmp[2795175]: 2026/11/22 10:30:47 unistord: crushmap epoch 1 already present (latest 1)
+Nov 22 10:30:47 localhost unistord-cmp[2795175]: 2026/11/22 10:30:47 unistord: vduse "sds-vol2" -> volume "vol0" (6G, ro=false): attach with `vdpa dev add name sds-vol2 mgmtdev vduse`
+Nov 22 10:30:47 localhost unistord-cmp[2795175]: 2026/11/22 10:30:47 unistord: nbd-netlink "vol0" -> /dev/nbd0 (6G, ro=false)
+Nov 22 10:30:47 localhost unistord-cmp[2795175]: 2026/11/22 10:30:47 unistord: listening on 127.0.0.1:10809 (1 listener(s))
+Nov 22 10:30:47 localhost unistord-cmp[2795175]: 2026/11/22 10:30:47 unistord: nbd: @ serving export "vol0" via pre-established conn (size=6442450944)
+Nov 22 10:42:50 localhost systemd[1]: Stopping bench-ours-d.service - [systemd-run] /usr/local/bin/unistord-cmp -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues 4 -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 -listen-unix "" -nbd-netlink vol0=0...
+Nov 22 10:42:50 localhost unistord-cmp[2795175]: 2026/11/22 10:42:50 unistord: shutting down
+Nov 22 10:42:50 localhost unistord-cmp[2795175]: 2026/11/22 10:42:50 unistord: nbd: @ disconnect
+Nov 22 10:42:50 localhost unistord-cmp[2795175]: 2026/11/22 10:42:50 unistord: bye
+Nov 22 10:42:50 localhost systemd[1]: bench-ours-d.service: Deactivated successfully.
+Nov 22 10:42:50 localhost systemd[1]: Stopped bench-ours-d.service - [systemd-run] /usr/local/bin/unistord-cmp -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues 4 -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 -listen-unix "" -nbd-netlink vol0=0.
+Nov 22 10:42:50 localhost systemd[1]: bench-ours-d.service: Consumed 39min 7.735s CPU time over 12min 3.721s wall clock time, 522.4M memory peak.
