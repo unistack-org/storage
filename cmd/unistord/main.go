@@ -210,7 +210,7 @@ func main() {
 	vubQueues := flag.Int("vub-queues", 1, "vhost-user-blk request queues per export (num-queues)")
 	vubWorkers := flag.Int("vub-workers", 4, "vhost-user-blk concurrent in-flight requests per queue")
 	var nbdNetlinkSpecs exportFlag
-	flag.Var(&nbdNetlinkSpecs, "nbd-netlink", "standalone only (Linux): expose an export as a kernel NBD device via generic netlink (NBD_CMD_CONNECT) — no TCP, no nbd-client: spec name or name=devnum, repeatable; needs CAP_SYS_ADMIN and the nbd kernel module")
+	flag.Var(&nbdNetlinkSpecs, "nbd-netlink", "expose an export (standalone) or a cluster volume (-meta-dir) as a kernel NBD device via generic netlink (NBD_CMD_CONNECT) — no TCP, no nbd-client (Linux): spec name or name=devnum, repeatable; needs CAP_SYS_ADMIN and the nbd kernel module")
 	gogc := flag.Int("gogc", 0, "GOGC heap-growth percent (0 = runtime default 100; higher = fewer GC cycles, more memory)")
 	pinCPUs := flag.String("pin-cpus", "", "pin the daemon's main thread to this CPU set (Linux cpulist, e.g. \"0-7\"); threads created afterwards inherit the mask, so the whole process (rings, acceptors, GC) stays on the set — pair it with -gomaxprocs for NUMA locality; empty = scheduler default")
 	gomaxprocs := flag.Int("gomaxprocs", 0, "GOMAXPROCS (0 = runtime default = CPUs visible to the process); set it to the size of -pin-cpus so the Go scheduler never runs a worker on a CPU outside the set (cross-NUMA memory accesses)")
@@ -671,6 +671,7 @@ func main() {
 		var admin *adminAPI
 		var vdm *vduseManager
 		var vubm *vubManager
+		var nlm *nbdNetlinkManager
 		if *metricsAddr != "" {
 			mcl := client.NewCluster(ms)
 			if tlsDataClient != nil {
@@ -690,12 +691,15 @@ func main() {
 		if *httpAddr != "" || len(vubSpecs) > 0 {
 			vubm = newVUBManager(logger, vubFlags{Trim: *trim, WriteZeroes: *writeZeroes, Queues: *vubQueues, Workers: *vubWorkers})
 		}
+		if *httpAddr != "" || len(nbdNetlinkSpecs) > 0 {
+			nlm = newNBDNetlinkManager(logger, *trim, *writeZeroes)
+		}
 		if *httpAddr != "" {
 			// Start the admin API before the exports: on a raft cluster
 			// the export setup may block waiting for OSD registration
 			// (which needs a quorum), and the operator needs the status
 			// and write endpoints available throughout.
-			hub = newExportHub(nil, logger, vdm, vubm)
+			hub = newExportHub(nil, logger, vdm, vubm, nlm)
 			admin, err = newAdminServer(ms, *httpAddr, logger, raftSt, disks, tlsAdmin, tlsDataClient, tlsState, reloadSt, *adminToken, hub)
 			if err != nil {
 				logger.Fatalf("admin http: %v", err)
@@ -812,6 +816,16 @@ func main() {
 				<-ctx.Done()
 				vubm.closeAll()
 			}()
+		}
+		// -nbd-netlink in cluster mode: each spec names a cluster volume
+		// (not a -export, which is standalone-only) and is exposed as a
+		// kernel NBD device via generic netlink. The data path is the full
+		// CRUSH/replication stack through the in-process client; the
+		// control path is netlink instead of a TCP/unix socket.
+		if len(nbdNetlinkSpecs) > 0 {
+			if err := startNBDNetlinkCluster(ctx, logger, bootCl, nlm, nbdNetlinkSpecs); err != nil {
+				logger.Fatalf("nbd-netlink: %v", err)
+			}
 		}
 		// Restart survival: re-create the runtime exports recorded in
 		// meta (each add path is idempotent) and resume ingest jobs this

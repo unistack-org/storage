@@ -38,7 +38,8 @@ func startHubEnv(t *testing.T) *hubEnv {
 	env := startVacuumEnv(t)
 	hub := newExportHub(nil, log.New(io.Discard, "", 0),
 		newVDUSEManager(log.New(io.Discard, "", 0), vduseFlags{}),
-		newVUBManager(log.New(io.Discard, "", 0), vubFlags{}))
+		newVUBManager(log.New(io.Discard, "", 0), vubFlags{}),
+		newNBDNetlinkManager(log.New(io.Discard, "", 0), false, false))
 	hub.setCluster(env.admin.cluster())
 	env.admin.exports = hub
 
@@ -258,6 +259,58 @@ func TestAdminVDUSEUnsupported(t *testing.T) {
 	code, _ = doAdminBody(t, h, http.MethodDelete, "/v1/exports/sdsv-test?type=vduse", "")
 	if code != http.StatusNotImplemented && code != http.StatusOK {
 		t.Fatalf("vduse remove: %d", code)
+	}
+}
+
+// TestAdminNBDNetlinkEndpoints walks the nbd-netlink export surface: add
+// (201 on Linux, 501 elsewhere), the device listed, and removal (200 on
+// Linux, 501 elsewhere). The kernel netlink NBD family is only exercised on
+// Linux; on other platforms the manager answers errNBDNetlinkUnsupported.
+func TestAdminNBDNetlinkEndpoints(t *testing.T) {
+	env := startHubEnv(t)
+	h := env.admin.srv.Handler
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if _, err := env.cl.CreateVolume(ctx, "nl-vol", 4<<20, 0, 3, 0, 64, "data"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add: 201 (created) on Linux, 501 (unsupported) on non-Linux.
+	code, info := doAdminBody(t, h, http.MethodPost, "/v1/exports", `{"volume":"nl-vol","type":"nbd-netlink"}`)
+	if code != http.StatusCreated && code != http.StatusNotImplemented {
+		t.Fatalf("nbd-netlink add: %d %+v", code, info)
+	}
+	if code == http.StatusCreated {
+		if info["name"] != "nl-vol" {
+			t.Fatalf("nbd-netlink add info: %+v", info)
+		}
+		if _, ok := info["index"]; !ok {
+			t.Fatalf("nbd-netlink add info missing index: %+v", info)
+		}
+		// Idempotent re-add answers 200.
+		code, _ = doAdminBody(t, h, http.MethodPost, "/v1/exports", `{"volume":"nl-vol","type":"nbd-netlink"}`)
+		if code != http.StatusOK {
+			t.Fatalf("nbd-netlink re-add: %d, want 200", code)
+		}
+		// The device is listed under the nbd-netlink key.
+		code, lst := doAdminJSON(t, h, http.MethodGet, "/v1/exports")
+		if code != http.StatusOK {
+			t.Fatalf("GET /v1/exports: %d", code)
+		}
+		nl, _ := lst["nbd-netlink"].([]any)
+		if len(nl) != 1 {
+			t.Fatalf("nbd-netlink list: %+v", lst)
+		}
+		// Removal disconnects the device.
+		code, _ = doAdminBody(t, h, http.MethodDelete, "/v1/exports/nl-vol?type=nbd-netlink", "")
+		if code != http.StatusOK {
+			t.Fatalf("nbd-netlink remove: %d", code)
+		}
+		// Double removal answers 404.
+		code, _ = doAdminBody(t, h, http.MethodDelete, "/v1/exports/nl-vol?type=nbd-netlink", "")
+		if code != http.StatusNotFound {
+			t.Fatalf("nbd-netlink double remove: %d, want 404", code)
+		}
 	}
 }
 

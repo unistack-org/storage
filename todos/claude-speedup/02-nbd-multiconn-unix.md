@@ -68,6 +68,46 @@ simple-reply клиентов (ядро). Значит multi-conn — это т�
 функция `netlink_configure`. Сложно (generic netlink вручную, вход в
 transmission без handshake). Только по отдельной команде.
 
+### 02c — ГОТОВО (smoke пройден)
+
+Демон сам создаёт /dev/nbd0 через generic netlink (NBD_CMD_CONNECT,
+socketpair), без TCP и без nbd-client. Smoke на unibench: устройство
+поднимается, держит size > 0, I/O работает (dd 32 МБ/с), чистый
+SIGTERM-стоп корректно disconnect'ит устройство (size → 0), чистый
+рестарт без ручного вмешательства.
+
+**Корневая причина «disconnect через ~1с после connect»:** ядро
+(`drivers/block/nbd.c`, `nbd_release`) отключает устройство, когда
+поставлен `NBD_RT_DISCONNECT_ON_CLOSE` и `disk_openers == 0`. Наш демон
+ставил этот флаг (`ClientFlags: genl.CFlagDisconnectOnClose`), поэтому
+udev/blkid, открыв /dev/nbd0 для зонда и закрыв его, заставляли ядро
+разорвать соединение. **Фикс:** `ClientFlags: 0` в
+`cmd/unistord/nbd_netlink_linux.go` (`createDevice`). Безопасно: демон
+сам шлёт явный netlink Disconnect при остановке (`closeAll`), а смерть
+сокета без флага устройство не разрушает (стандартное поведение NBD).
+
+Побочный эффект фикса: после НЕЧИСТОЙ смерти демона (kill -9) устройство
+остаётся «connected» (dead) и новый демон не может его занять
+(`kernel error -16` / EPERM) — нужно `nbd-client -d /dev/nbd0`. При
+чистом SIGTERM-стопе демона это не происходит (явный Disconnect).
+
+### 02d — ГОТОВО: runtime-управление (unistorctl disconnect)
+
+Теперь устройство можно поднимать/опускать БЕЗ перезапуска демона — через
+admin API и `unistorctl` (как vduse/vhost-user-blk). Реализован
+`nbdNetlinkManager` (ленивый genl-клиент, mutex, add/remove/list/closeAll),
+подключён в `exportHub` + admin-эндпоинты + `unistorctl export`.
+
+Команды (флаги ПЕРЕД позиционным аргументом, Go flag):
+- `unistorctl export create -type nbd-netlink -http <url> <vol>` — поднять
+  /dev/nbdN (индекс выбирает ядро, если не задан в спеке).
+- `unistorctl export rm -type nbd-netlink -http <url> <vol>` — disconnect
+  (size → 0).
+- `unistorctl export ls -http <url>` — строка `dev=/dev/nbdN`.
+
+Проверено на unibench: rm → size 0, create → size 12582912 (index 0),
+I/O на runtime-пересозданном устройстве ~38 МБ/с, daemon active.
+
 ## Общая приёмка шага
 
 - ours-nbd randread QD128 (M) ≥ 80k IOPS или ≥ +50% к res-01;

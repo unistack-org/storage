@@ -5,7 +5,7 @@ import "testing"
 // TestCanonicalExportType: the canonical wire name is "vhost-user-blk"; the
 // old shorthand "vub" (and other spellings) map onto it.
 func TestCanonicalExportType(t *testing.T) {
-	for _, in := range []string{"", "nbd", "vduse", "vhost-user-blk"} {
+	for _, in := range []string{"", "nbd", "vduse", "vhost-user-blk", "nbd-netlink"} {
 		got, err := canonicalExportType(in)
 		if err != nil || got != in {
 			t.Fatalf("canonicalExportType(%q) = %q, %v", in, got, err)

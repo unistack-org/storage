@@ -1,5 +1,5 @@
 #!/bin/bash
-# ours.sh up nbd|vduse | down nbd|vduse — unistord inside bench-ours.slice.
+# ours.sh up nbd|vduse|netlink | down nbd|vduse|netlink — unistord inside bench-ours.slice.
 # Same data set as every previous bench run (/mnt/sdsdata/bench: 3 OSDs,
 # rep 3, 64 PGs, volume vol0); O_DIRECT + io_uring, as tuned this session.
 . "$(dirname "$0")/common.sh"
@@ -31,13 +31,22 @@ up() {
     # TCP baseline does not create an unused socket.
     unixflag=(-listen-unix "")
   fi
-  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES, nbdunix=$NBDUNIX)"
+  # netlink mode: the daemon itself creates /dev/nbd0 via generic netlink
+  # (NBD_CMD_CONNECT) — no nbd-client, no `export create`. vol0=0 pins the
+  # device number so the bench can wait on /sys/block/nbd0.
+  local -a netlinkflag
+  if [ "$mode" = netlink ]; then
+    netlinkflag=(-nbd-netlink vol0=0)
+  else
+    netlinkflag=()
+  fi
+  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES, nbdunix=$NBDUNIX, netlink=${#netlinkflag[@]})"
   sudo -n systemd-run --quiet --slice=$SLICE --unit=bench-ours-d \
     --working-directory=/mnt/sdsdata/bench -p KillSignal=SIGTERM -p TimeoutStopSec=60 \
     -E GOMAXPROCS=$NCPU \
     $BIN -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 \
     -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues $QUEUES \
-    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 "${unixflag[@]}" $EXTRA
+    -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 "${unixflag[@]}" "${netlinkflag[@]}" $EXTRA
   for i in $(seq 1 60); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:6061/debug/pprof/ && break; sleep 1; done
   check_affinity bench-ours-d | tee $RES/ours-affinity-$mode.txt
   if [ "$mode" = vduse ]; then
@@ -45,6 +54,13 @@ up() {
     for i in $(seq 1 30); do [ -b /dev/vda ] && break; sleep 1; done
     [ -b /dev/vda ] || { log "ours: /dev/vda not up"; return 1; }
     ls /sys/block/vda/mq/ | wc -l | xargs echo "vda hw queues:" | tee -a $RES/ours-affinity-$mode.txt
+  elif [ "$mode" = netlink ]; then
+    # The daemon created /dev/nbd0 itself via generic netlink (NBD_CMD_CONNECT)
+    # during boot — no nbd-client, no `export create`. Just wait for the
+    # kernel device to appear.
+    log "ours: waiting for netlink /dev/nbd0"
+    for i in $(seq 1 30); do [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 1; done
+    [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] || { log "ours: /dev/nbd0 not up (netlink)"; return 1; }
   else
     $CTL -meta-dir $META export create vol0 2>&1 | tee $RES/ours-export.txt
     local conns=""
@@ -68,6 +84,10 @@ down() {
   log "ours: down ($mode)"
   if [ "$mode" = vduse ]; then
     sudo -n timeout 60 vdpa dev del sds-vol2 || log "ours: vdpa dev del failed/timed out"
+  elif [ "$mode" = netlink ]; then
+    # No nbd-client and no export to remove: stopping the daemon cancels its
+    # ctx, which disconnects the netlink device and closes the socketpair.
+    :
   else
     sudo -n nbd-client -d /dev/nbd0 2>/dev/null || true
     $CTL -meta-dir $META export rm vol0 >/dev/null 2>&1 || true

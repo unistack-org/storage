@@ -36,14 +36,15 @@ type exportHub struct {
 	vols   map[string]*client.Volume // runtime nbd exports: open volume handles
 	vduse  *vduseManager
 	vub    *vubManager
+	nlink  *nbdNetlinkManager        // kernel NBD devices via generic netlink (nil when unused)
 
 	// metrics feeds the per-export QoS sustained gauges for runtime
 	// NBD exports; nil when metrics are disabled (nil-safe methods).
 	metrics *clusterMetrics
 }
 
-func newExportHub(cl *client.Cluster, logger *log.Logger, vdm *vduseManager, vm *vubManager) *exportHub {
-	return &exportHub{cl: cl, logger: logger, vols: map[string]*client.Volume{}, vduse: vdm, vub: vm}
+func newExportHub(cl *client.Cluster, logger *log.Logger, vdm *vduseManager, vm *vubManager, nlm *nbdNetlinkManager) *exportHub {
+	return &exportHub{cl: cl, logger: logger, vols: map[string]*client.Volume{}, vduse: vdm, vub: vm, nlink: nlm}
 }
 
 // setNBD binds the live NBD server (called from serve).
@@ -149,7 +150,8 @@ func (h *exportHub) removeNBD(name string) error {
 }
 
 // list answers GET /v1/exports: every live nbd registration plus the
-// VDUSE devices (empty on non-Linux) and the vhost-user-blk sockets.
+// VDUSE devices (empty on non-Linux), the vhost-user-blk sockets, and the
+// kernel NBD devices created via generic netlink.
 func (h *exportHub) list() map[string]any {
 	out := map[string]any{"nbd": []nbd.ExportInfo{}}
 	if s, err := h.liveNBD(); err == nil {
@@ -160,6 +162,9 @@ func (h *exportHub) list() map[string]any {
 	}
 	if h.vub != nil {
 		out["vhost-user-blk"] = h.vub.list()
+	}
+	if h.nlink != nil {
+		out["nbd-netlink"] = h.nlink.list()
 	}
 	return out
 }
@@ -182,7 +187,7 @@ type exportRequest struct {
 // transport. An unknown type returns ok=false.
 func normalizeExportType(typ string) (string, bool) {
 	switch typ {
-	case "", "nbd", "vduse", "vhost-user-blk":
+	case "", "nbd", "vduse", "vhost-user-blk", "nbd-netlink":
 		return typ, true
 	case "vub", "vhost_user_blk", "vhostuserblk", "vhost-user":
 		return "vhost-user-blk", true
@@ -319,8 +324,38 @@ func (a *adminAPI) handleAddExport(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, code, map[string]any{"type": "vhost-user-blk", "name": info.Name, "socket": info.Socket,
 			"volume": req.Volume, "read_only": req.ReadOnly, "size": info.Size})
+	case "nbd-netlink":
+		if a.exports.nlink == nil {
+			jsonError(w, http.StatusServiceUnavailable, "nbd-netlink exports are not enabled")
+			return
+		}
+		if req.ReadOnly {
+			if _, err := a.cl.SetVolumeFlags(r.Context(), req.Volume, true, false, ""); err != nil {
+				if a.readOnlyGate(w, err) {
+					return
+				}
+				jsonError(w, http.StatusInternalServerError, "persist read-only: %v", err)
+				return
+			}
+		}
+		// The kernel netlink NBD family has no device-name attribute; the
+		// volume name is the device identity and the kernel picks a free
+		// /dev/nbdN index.
+		info, created, err := a.exports.nlink.add(req.Volume, a.cl, req.ReadOnly)
+		if err != nil {
+			a.exportError(w, req.Volume, err)
+			return
+		}
+		a.persistExport("nbd-netlink", req.Volume, req.Volume, req.ReadOnly)
+		code := http.StatusOK
+		if created {
+			code = http.StatusCreated
+			a.logger.Printf("admin: nbd-netlink %q -> /dev/nbd%d (%s, ro=%v)", req.Volume, info.Index, humanSize(info.Size), info.ReadOnly)
+		}
+		writeJSON(w, code, map[string]any{"type": "nbd-netlink", "name": info.Name, "volume": req.Volume,
+			"read_only": info.ReadOnly, "size": info.Size, "index": info.Index})
 	default:
-		jsonError(w, http.StatusBadRequest, "type must be nbd, vduse or vhost-user-blk")
+		jsonError(w, http.StatusBadRequest, "type must be nbd, vduse, vhost-user-blk or nbd-netlink")
 	}
 }
 
@@ -338,7 +373,7 @@ func (a *adminAPI) handleDeleteExport(w http.ResponseWriter, r *http.Request) {
 	}
 	typ, okType := normalizeExportType(r.URL.Query().Get("type"))
 	if !okType {
-		jsonError(w, http.StatusBadRequest, "type must be nbd, vduse or vhost-user-blk")
+		jsonError(w, http.StatusBadRequest, "type must be nbd, vduse, vhost-user-blk or nbd-netlink")
 		return
 	}
 	switch typ {
@@ -373,8 +408,20 @@ func (a *adminAPI) handleDeleteExport(w http.ResponseWriter, r *http.Request) {
 		a.forgetExport("vub", name)
 		a.logger.Printf("admin: removed vhost-user-blk export %q", name)
 		writeJSON(w, http.StatusOK, map[string]any{"type": "vhost-user-blk", "name": name, "removed": true})
+	case "nbd-netlink":
+		if a.exports.nlink == nil {
+			jsonError(w, http.StatusServiceUnavailable, "nbd-netlink exports are not enabled")
+			return
+		}
+		if err := a.exports.nlink.remove(name); err != nil {
+			a.exportError(w, name, err)
+			return
+		}
+		a.forgetExport("nbd-netlink", name)
+		a.logger.Printf("admin: removed nbd-netlink device %q", name)
+		writeJSON(w, http.StatusOK, map[string]any{"type": "nbd-netlink", "name": name, "removed": true})
 	default:
-		jsonError(w, http.StatusBadRequest, "type must be nbd, vduse or vhost-user-blk")
+		jsonError(w, http.StatusBadRequest, "type must be nbd, vduse, vhost-user-blk or nbd-netlink")
 	}
 }
 
@@ -487,13 +534,23 @@ func (a *adminAPI) replayExports(ctx context.Context) {
 				a.persistExport("vhost-user-blk", rec.Name, rec.Volume, rec.ReadOnly)
 				a.forgetExport("vub", rec.Name)
 			}
+		case "nbd-netlink":
+			if a.exports.nlink == nil {
+				continue
+			}
+			_, created, err := a.exports.nlink.add(rec.Volume, a.cl, rec.ReadOnly)
+			if err != nil {
+				a.logger.Printf("admin: export replay: nbd-netlink %q: %v", rec.Name, err)
+			} else if created {
+				a.logger.Printf("admin: export replay: nbd-netlink %q -> %q restored (ro=%v)", rec.Name, rec.Volume, rec.ReadOnly)
+			}
 		}
 	}
 }
 
 func (a *adminAPI) handleListExports(w http.ResponseWriter, r *http.Request) {
 	if a.exports == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"nbd": []nbd.ExportInfo{}, "vduse": []vduseDeviceInfo{}, "vhost-user-blk": []vubDeviceInfo{}})
+		writeJSON(w, http.StatusOK, map[string]any{"nbd": []nbd.ExportInfo{}, "vduse": []vduseDeviceInfo{}, "vhost-user-blk": []vubDeviceInfo{}, "nbd-netlink": []nbdNetlinkDeviceInfo{}})
 		return
 	}
 	writeJSON(w, http.StatusOK, a.exports.list())
@@ -511,7 +568,11 @@ func (a *adminAPI) exportError(w http.ResponseWriter, name string, err error) {
 		jsonError(w, http.StatusNotFound, "%v", err)
 	case errors.Is(err, errVDUSEUnsupported), errors.Is(err, errVDUSEKernelAbsent):
 		jsonError(w, http.StatusNotImplemented, "%v", err)
+	case errors.Is(err, errNBDNetlinkUnsupported):
+		jsonError(w, http.StatusNotImplemented, "%v", err)
 	case strings.HasPrefix(err.Error(), "nbd: export") && strings.HasSuffix(err.Error(), "not found"):
+		jsonError(w, http.StatusNotFound, "%v", err)
+	case strings.HasPrefix(err.Error(), "nbd-netlink: device") && strings.HasSuffix(err.Error(), "not found"):
 		jsonError(w, http.StatusNotFound, "%v", err)
 	default:
 		jsonError(w, http.StatusInternalServerError, "%v", err)

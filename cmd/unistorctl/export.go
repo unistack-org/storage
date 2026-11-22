@@ -22,7 +22,7 @@ const exportDefaultType = "nbd"
 // exportTypes are the export types the CLI (and the API) knows. The
 // vhost-user-blk wire name is the plain protocol name; "vub" is accepted as a
 // shorthand by canonicalExportType and stays the internal Go type name.
-var exportTypes = []string{"nbd", "vduse", "vhost-user-blk"}
+var exportTypes = []string{"nbd", "vduse", "vhost-user-blk", "nbd-netlink"}
 
 // exportCmd dispatches: export create|ls|rm.
 func exportCmd(ctx context.Context, args []string) error {
@@ -57,7 +57,7 @@ func newExportFlags(name string) *exportFlags {
 	f := &exportFlags{fs: fs}
 	f.httpURL = fs.String("http", "http://127.0.0.1:8443", "unistord admin URL")
 	f.token = fs.String("token", "", "admin bearer token (when unistord runs with -admin-token)")
-	f.typ = fs.String("type", exportDefaultType, "export type: nbd | vduse | vhost-user-blk (accepted shorthand: vub)")
+	f.typ = fs.String("type", exportDefaultType, "export type: nbd | vduse | vhost-user-blk | nbd-netlink (accepted shorthand: vub)")
 	return f
 }
 
@@ -71,7 +71,7 @@ func exportCreateCmd(ctx context.Context, args []string) error {
 	ro := f.fs.Bool("ro", false, "serve read-only (persisted on the volume record)")
 	mustParse(f.fs, args)
 	if f.fs.NArg() != 1 {
-		return fmt.Errorf("usage: unistorctl export create <volume> [-type nbd|vduse|vhost-user-blk] [-devname N] [-ro]")
+		return fmt.Errorf("usage: unistorctl export create <volume> [-type nbd|vduse|vhost-user-blk|nbd-netlink] [-devname N] [-ro]")
 	}
 	volume := f.fs.Arg(0)
 	typ, err := canonicalExportType(*f.typ)
@@ -113,6 +113,9 @@ func exportCreateCmd(ctx context.Context, args []string) error {
 	if n, ok := reply["name"].(string); ok && *f.typ == "vhost-user-blk" {
 		fmt.Printf("  qemu: -chardev socket,id=vub%s,path=%v -device vhost-user-blk-pci,chardev=vub%s\n",
 			n, reply["socket"], n)
+	}
+	if idx, ok := reply["index"].(float64); ok && *f.typ == "nbd-netlink" {
+		fmt.Printf("  device: /dev/nbd%d\n", int(idx))
 	}
 	return nil
 }
@@ -179,6 +182,10 @@ func exportDetail(typ string, e map[string]any) string {
 			attached = "attached"
 		}
 		return fmt.Sprintf("socket=%v %s", e["socket"], attached)
+	case "nbd-netlink":
+		if idx, ok := e["index"].(float64); ok {
+			return fmt.Sprintf("dev=/dev/nbd%d", int(idx))
+		}
 	}
 	return ""
 }
@@ -190,7 +197,7 @@ func exportRmCmd(ctx context.Context, args []string) error {
 	f := newExportFlags("export rm")
 	mustParse(f.fs, args)
 	if f.fs.NArg() != 1 {
-		return fmt.Errorf("usage: unistorctl export rm <name> [-type nbd|vduse|vhost-user-blk]")
+		return fmt.Errorf("usage: unistorctl export rm <name> [-type nbd|vduse|vhost-user-blk|nbd-netlink]")
 	}
 	name := f.fs.Arg(0)
 	typ, err := canonicalExportType(*f.typ)
@@ -266,7 +273,7 @@ func httpReplyError(op string, status int, body []byte) string {
 // muscle memory and existing scripts are safe.
 func canonicalExportType(t string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(t)) {
-	case "", "nbd", "vduse":
+	case "", "nbd", "vduse", "nbd-netlink":
 		return strings.ToLower(strings.TrimSpace(t)), nil
 	case "vub", "vhost-user-blk", "vhost_user_blk", "vhostuserblk", "vhost-user":
 		return "vhost-user-blk", nil

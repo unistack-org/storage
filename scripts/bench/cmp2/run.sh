@@ -1,6 +1,7 @@
 #!/bin/bash
 # run.sh — one budget, four columns, strictly sequential.
 #   ours-nbd   : unistord, kernel NBD (nbd-client, 1 socket)
+#   ours-netlink : unistord, kernel NBD via generic netlink (daemon creates /dev/nbd0, no nbd-client)
 #   ours-vduse : unistord, VDUSE (our production path)
 #   vit3-nbd   : Vitastor, 3 OSDs (same topology as ours), vitastor-nbd
 #   vitN-nbd   : Vitastor, 1 OSD per physical core of the budget
@@ -23,9 +24,11 @@ for col in $COLS; do
   mkdir -p "$out"
   log "=== $BUDGET / $col ==="
   case $col in
-    ours-nbd)   bash $D/ours.sh up nbd   && run_matrix "$out" /dev/nbd0 bench-ours.slice; rc=$?
+    ours-nbd)     bash $D/ours.sh up nbd     && run_matrix "$out" /dev/nbd0 bench-ours.slice; rc=$?
                 [ -e "$RES/ABORT" ] || bash $D/ours.sh down nbd ;;
-    ours-vduse) bash $D/ours.sh up vduse && run_matrix "$out" /dev/vda bench-ours.slice; rc=$?
+    ours-netlink) bash $D/ours.sh up netlink && run_matrix "$out" /dev/nbd0 bench-ours.slice; rc=$?
+                [ -e "$RES/ABORT" ] || bash $D/ours.sh down netlink ;;
+    ours-vduse)   bash $D/ours.sh up vduse   && run_matrix "$out" /dev/vda   bench-ours.slice; rc=$?
                 [ -e "$RES/ABORT" ] || bash $D/ours.sh down vduse ;;
     vit*-nbd)   n=${col#vit}; n=${n%-nbd}
                 bash $D/vit.sh up "$n" && run_matrix "$out" /dev/nbd1 bench-vit.slice; rc=$?
