@@ -1,0 +1,19 @@
+randread4k-qd1 r1 rc=0 cpu_ns=13684216000 wall_ns=38715870653
+randread4k-qd1 r2 rc=0 cpu_ns=17956128000 wall_ns=39341738323
+randread4k-qd1 r3 rc=0 cpu_ns=13560338000 wall_ns=35576754171
+randread4k-qd128 r1 rc=0 cpu_ns=215832532000 wall_ns=35583503669
+randread4k-qd128 r2 rc=0 cpu_ns=215132035000 wall_ns=35587123358
+randread4k-qd128 r3 rc=0 cpu_ns=217331381000 wall_ns=35583105232
+randwrite4k-qd1 r1 rc=0 cpu_ns=53030966000 wall_ns=35579431863
+randwrite4k-qd1 r2 rc=0 cpu_ns=62479943000 wall_ns=35581387301
+randwrite4k-qd1 r3 rc=0 cpu_ns=61440832000 wall_ns=35579749208
+randwrite4k-qd128 r1 rc=0 cpu_ns=355841293000 wall_ns=35583443516
+randwrite4k-qd128 r2 rc=0 cpu_ns=358574501000 wall_ns=35584269275
+randwrite4k-qd128 r3 rc=0 cpu_ns=359983280000 wall_ns=35424827391
+read1m-qd16 r1 rc=0 cpu_ns=76002600000 wall_ns=35626907899
+read1m-qd16 r2 rc=0 cpu_ns=70480167000 wall_ns=35610544541
+read1m-qd16 r3 rc=0 cpu_ns=74582400000 wall_ns=35632574575
+write1m-qd16 r1 rc=0 cpu_ns=181389356000 wall_ns=35772904898
+write1m-qd16 r2 rc=0 cpu_ns=183980716000 wall_ns=35787218432
+write1m-qd16 r3 rc=0 cpu_ns=166525522000 wall_ns=35654493463
+mem_peak=204709888

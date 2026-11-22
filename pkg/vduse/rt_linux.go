@@ -1590,7 +1590,8 @@ func (d *Device) execIO(gm SliceGuestMem, segs []Seg, wantWrite bool, off int64)
 		}
 	}
 	// Slow path: gather (OUT) or scatter (IN) through scratch.
-	scratch := make([]byte, total)
+	scratch := getScratch(total)
+	defer putScratch(scratch)
 	if wantWrite {
 		pos := 0
 		for _, sg := range segs {
