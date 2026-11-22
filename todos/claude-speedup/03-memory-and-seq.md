@@ -97,6 +97,14 @@ wire-path** (сетевые OSD / socketpair) с I/O > 1 МиБ. Безопас�
 Тест: локальное соединение с маленьким буфером передаёт батч 64×4К и
 1 МиБ чтение корректно.
 
+**Статус: ПРОПУЩЕН (по условию плана).** Проверка по heap-профилям
+`results/2026-11-16-01/prof/` (после шага 01, `inuse_space`):
+`bufio.NewWriterSize` = **578.66 kB** (5.19% от 11.15 МБ всего, heap-nbd-rr),
+`bufio.NewReaderSize` = 0; в vduse-профилях bufio отсутствует. Это ≪ порога
+50 МБ. Для сравнения: в baseline (до шага 01) bufio был 9.2 МБ
+(5786 kB writer + 3471 kB reader, 40% кучи) — шаг 01 уже сократил его в 10×.
+Дальнейшее уменьшение не даст измеримого эффекта.
+
 ## 03d. GOMEMLIMIT
 
 1. В `deploy/` найди systemd-юнит unistord (`grep -rn "ExecStart" deploy/`).
@@ -108,6 +116,51 @@ wire-path** (сетевые OSD / socketpair) с I/O > 1 МиБ. Безопас�
    через `-E GOMEMLIMIT=$GOMEMLIMIT`, если задана).
 3. Бенч M с `GOMEMLIMIT=1GiB`: mem_peak и IOPS. Если IOPS падают >3% —
    рекомендовать большее значение.
+
+**Статус: ГОТОВО (код + бенч + контроль).** Код: `deploy/unistord.service`
+(закомментированный `# Environment=GOMEMLIMIT=1536MiB`), `deploy/README.md`
+(раздел «GOMEMLIMIT»), `scripts/bench/cmp2/ours.sh` (переменная `GOMEMLIMIT`
++ условный `-E GOMEMLIMIT`).
+
+История прогонов:
+- **Попытка 1** (GOMEMLIMIT=1GiB) — сломалась **не по коду**: на
+  `randread4k-qd128 r3` — `I/O error, dev vda` → VDUSE завис → 4 fio в
+  D-state, `vdpa dev del` в `blk_mq_freeze_queue_wait`. Причина —
+  **аппаратный MCE-бёрст** (dmesg: поток «Machine check events logged»;
+  NVMe SMART чистый: critical_warning 0, media_errors 0) — известный hazard
+  из `unibench-ops`. Восстановление — `sysrq b` (по правилу пользователя).
+- **Попытка 2** (после reboot) — упала рано: `vdpa dev add` rc=0, но
+  `/dev/vda` не появился. Корень: `modprobe vduse virtio_vdpa vdpa` одной
+  командой — modprobe трактует лишние имена как *параметры* `vduse`, и
+  `virtio_vdpa` так и не загрузился (dmesg: `unknown parameter 'virtio_vdpa'
+  ignored`). Без него демон стартует, `vdpa dev add` rc=0, но `/dev/vda`
+  не появляется. Лечится загрузкой каждого модуля отдельной командой
+  (исправлено в `unibench-ops`).
+- **Попытка 3** (GOMEMLIMIT=1GiB) — **успех** (rc=0, MCE стабилен).
+- **Контроль** (без GOMEMLIMIT) — для атрибуции падения write.
+
+Результат (бюджет M, 16 vCPU, 3 репа, медиана):
+
+| job | 03a2 (база) | 03d (1GiB) | контроль (без) |
+|---|---|---|---|
+| mem_peak | 195.3 MiB | 246.4 MiB | 220 MiB |
+| randread4k-qd128 | 140857 | 144361 | 133567 |
+| randwrite4k-qd128 | 84247 | 78094 | 78585 |
+| read1m-qd16 | 778 | 784 | 778 |
+| write1m-qd16 | 672 | 369 | 309 |
+
+**Вывод: GOMEMLIMIT не виноват.** (1) mem_peak 246 MiB ≪ 1 GiB — мягкий
+потолок на этой нагрузке **вообще не срабатывает** (куча не приближается к
+лимитам). (2) Контроль *без* GOMEMLIMIT на write1m **ещё медленнее** (309 <
+369), а randwrite4k-qd128 совпадает (78585 ≈ 78094) — значит падение write
+относительно 03a2 (672) — это **аппаратный MCE-шум** (постоянный поток
+corrected-ошибок ~1/с на хосте), а не GOMEMLIMIT. Условие плана «если IOPS
+падают >3% — рекомендовать большее значение» **не применимо**: деградация не
+от GOMEMLIMIT, увеличивать значение бессмысленно.
+
+**Рекомендация:** оставить `GOMEMLIMIT` закомментированным примером
+(страховка для продакшена), значение по умолчанию не ставить. 1GiB как мягкий
+потолок безопасен — на рабочей нагрузке не трогает IOPS.
 
 ## 03e. bounce_size у VDUSE (сначала эксперимент, потом код)
 

@@ -9,6 +9,8 @@ CTL=/usr/local/bin/unistorctl-cmp
 META=/mnt/sdsdata/bench/meta   # unistorctl must point at the daemon's meta dir (default /var/lib/unistord/meta is not writable by the bench user)
 QUEUES=${QUEUES:-4}
 EXTRA=${EXTRA:-}          # extra unistord flags for the step under test
+# GOMEMLIMIT: soft Go heap cap for the daemon (e.g. 1GiB). Empty = unset.
+GOMEMLIMIT=${GOMEMLIMIT:-}
 # NBDCONNS: number of NBD connections (nbd-client -C). 1 = default (no -C).
 # The system nbd-client 3.27.1 (Fedora 44) has no -C flag and segfaults on it,
 # so a patched nbd-client (main branch, -C fixed) is installed at
@@ -40,10 +42,12 @@ up() {
   else
     netlinkflag=()
   fi
-  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES, nbdunix=$NBDUNIX, netlink=${#netlinkflag[@]})"
+  local -a envflags=(-E GOMAXPROCS=$NCPU)
+  [ -n "$GOMEMLIMIT" ] && envflags+=(-E GOMEMLIMIT=$GOMEMLIMIT)
+  log "ours: daemon ($mode, GOMAXPROCS=$NCPU, vduse-queues=$QUEUES, nbdunix=$NBDUNIX, netlink=${#netlinkflag[@]}, gomemlimit=${GOMEMLIMIT:-unset})"
   sudo -n systemd-run --quiet --slice=$SLICE --unit=bench-ours-d \
     --working-directory=/mnt/sdsdata/bench -p KillSignal=SIGTERM -p TimeoutStopSec=60 \
-    -E GOMAXPROCS=$NCPU \
+    "${envflags[@]}" \
     $BIN -cluster meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -epoch 1 \
     -pg-num 64 -replicas 3 -direct -preallocate -async-ring 512 -vduse-queues $QUEUES \
     -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 "${unixflag[@]}" "${netlinkflag[@]}" $EXTRA

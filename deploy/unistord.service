@@ -42,6 +42,13 @@ EnvironmentFile=-/etc/unistord/unistord.env
 Restart=always
 RestartSec=1
 
+# GOMEMLIMIT — мягкий потолок кучи Go (не жёсткий OOM, а сигнал GC
+# чаще сбрасывать мусор, чтобы RSS не рос до MemoryMax). Ставить ~70%
+# от MemoryMax юнита (MemoryMax не задан — от реального бюджета узла).
+# Не ставим число вслепую: раскомментируйте и подберите под узел.
+# При слишком малом значении GC-давление растёт и IOPS падает.
+# Environment=GOMEMLIMIT=1536MiB
+
 # Модули ядра для экспорта. systemd выполняет ExecStartPre от root до
 # основного процесса, поэтому непривилегированному демону не нужны права на
 # modprobe (NoNewPrivileges остаётся). `-` = ошибка не валит юнит: модуль

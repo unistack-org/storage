@@ -1,0 +1,13 @@
+
+### budget M
+job                                       ours-vduse
+                      IOPS|MBps  p99us  cores  /core
+randread4k-qd1           872!     485   0.17     5183
+randread4k-qd128      144361     2802   6.04    23883
+randwrite4k-qd1         4638      498   1.71     2709
+randwrite4k-qd128      78094     4424  10.16     7683
+read1m-qd16              784    31850   1.95      401
+write1m-qd16             369   200278   2.75      134
+ours-vduse: mem_peak=258146304
+
+'!' = spread between the 3 repetitions > 20%; 1m jobs are MB/s; cores = slice CPU / wall time.

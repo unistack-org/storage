@@ -38,9 +38,17 @@ After the host comes back (poll `ssh ... 'uptime'` until rc=0; boot takes
 
 1. No D-state procs, no unistord procs, `/dev/vda` gone, `/sys/class/vduse/`
    empty (only `control`), `bench-ours-d` inactive.
-2. **Load the VDUSE kernel modules** — they do NOT auto-load at boot:
-   `sudo -n modprobe vduse virtio_vdpa vdpa`. Without them the daemon dies
-   with `/dev/vduse/control: no such file or directory`.
+2. **Load the VDUSE kernel modules** — they do NOT auto-load at boot.
+   Load them **one per command**:
+   `sudo -n modprobe vduse && sudo -n modprobe virtio_vdpa && sudo -n modprobe vdpa`.
+   Do NOT use `modprobe vduse virtio_vdpa vdpa` in one call: modprobe treats
+   the extra names as *parameters* to `vduse` (dmesg: `vduse: unknown
+   parameter 'virtio_vdpa' ignored`) and `virtio_vdpa` silently stays
+   unloaded. Without `virtio_vdpa` the daemon starts fine and `vdpa dev add`
+   returns rc=0, but **`/dev/vda` never appears** (bench fails with
+   `/dev/vda not up`). Verify all three:
+   `for m in vduse virtio_vdpa vdpa; do [ -d /sys/module/$m ] && echo "$m OK" || echo "$m MISSING"; done`.
+   Without `vduse` the daemon dies with `/dev/vduse/control: no such file or directory`.
 3. **Mount the data volume** — `/dev/mapper/vg-sdsdata` (300G xfs) is not in
    fstab: `sudo -n mount /dev/mapper/vg-sdsdata /mnt/sdsdata`. The bench data
    (3 OSDs, meta, map.txt) lives in `/mnt/sdsdata/bench/`.
@@ -77,12 +85,20 @@ cd /home/vtolstov/bench/cmp2 && nohup env BUDGET=M COLS="ours-vduse" \
 
 ## Known hazards
 
-- **Hardware MCEs**: this host has a pre-existing corrected-error MCE
-  background (~880+ events, L3/IO). A burst can trigger NVMe I/O timeouts and
-  `I/O error, dev vda` → the VDUSE device wedges → D-state `vdpa` procs.
-  Distinguish from code bugs: check `sudo -n dmesg | grep -c "Machine check
-  events logged"` before/after, NVMe SMART, and whether the MCE count is
-  still climbing. If it was a hardware burst, reboot (sysrq b) and re-run.
+- **Hardware MCEs**: this host has a *persistent* corrected-error MCE stream
+  (~1/sec, `MC27`, `mem/io: IO`, `Corrected error, no action required` —
+  880+ events and climbing, seen across reboots). It is a hardware fault, not
+  a code bug. A burst can trigger NVMe I/O timeouts and `I/O error, dev vda`
+  → the VDUSE device wedges → D-state `vdpa` procs. Distinguish from code
+  bugs: check `sudo -n dmesg | grep -c "Machine check events logged"`
+  before/after, NVMe SMART, and whether the MCE count is still climbing. If a
+  run dies with `I/O error, dev vda` and the MCE count jumped, it is the
+  hardware — reboot (sysrq b) and re-run; the next attempt may pass.
+- **Orphaned fio children on abort**: when the bench timeout SIGKILLs the
+  parent fio (rc=137), the `numjobs` children (4 procs) survive and keep
+  hammering `/dev/vda`. `kill -9` on them can push them into D-state, wedging
+  the VDUSE device so `vdpa dev del` hangs. If a run aborts, check
+  `pgrep -a fio` and kill the children **before** `vdpa dev del`.
 - After an unclean daemon death `/dev/nbd0` can stay "connected" (dead):
   `sudo -n nbd-client -d /dev/nbd0`.
 - CLI gotcha: ALL unistord flags must precede the positional volume name.
