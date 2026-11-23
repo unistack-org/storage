@@ -703,6 +703,121 @@ func TestBatchEachInOrderCompat(t *testing.T) {
 	}
 }
 
+// delayWriteBackend delays WriteAt and tracks peak concurrent backend
+// writes, standing in for a slow O_DIRECT store.
+type delayWriteBackend struct {
+	*memBackend
+	delay     time.Duration
+	mu        sync.Mutex
+	cur, peak int
+}
+
+func (b *delayWriteBackend) WriteAt(ctx context.Context, oid, off uint64, p []byte) error {
+	b.mu.Lock()
+	b.cur++
+	if b.cur > b.peak {
+		b.peak = b.cur
+	}
+	b.mu.Unlock()
+	time.Sleep(b.delay)
+	b.mu.Lock()
+	b.cur--
+	b.mu.Unlock()
+	return b.memBackend.WriteAt(ctx, oid, off, p)
+}
+
+// TestBatchWritesRunConcurrently: a run of write sub-ops is executed in
+// parallel (the batch costs ~one backend latency, not the sum), each into
+// its own object, with replies still in sub-op order.
+func TestBatchWritesRunConcurrently(t *testing.T) {
+	be := &delayWriteBackend{memBackend: newMemBackend(1 << 20), delay: 20 * time.Millisecond}
+	addr, shutdown := startServer(t, be)
+	defer shutdown()
+	cc, err := Dial(addr, "vol0", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	ctx := context.Background()
+
+	const n = 32
+	reqs := make([]BatchReq, n)
+	for i := range reqs {
+		reqs[i] = BatchReq{Op: OpWrite, OID: uint64(300 + i), Payload: bytes.Repeat([]byte{byte(i + 1)}, 4096)}
+	}
+	results := make([]BatchResult, n)
+	start := time.Now()
+	if err := cc.Batch(ctx, reqs, results); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	took := time.Since(start)
+	for i, r := range results {
+		if r.Status != StatusOK || r.Value != 4096 {
+			t.Fatalf("sub-op %d: %+v", i, r)
+		}
+	}
+	// Verify every object holds its own payload (no crossed payloads).
+	for i := 0; i < n; i++ {
+		buf := make([]byte, 4096)
+		if _, err := cc.Read(ctx, uint64(300+i), 0, buf); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(buf, bytes.Repeat([]byte{byte(i + 1)}, 4096)) {
+			t.Fatalf("object %d: data mismatch (payloads crossed)", i)
+		}
+	}
+	// Serial execution would take n*delay = 640ms.
+	if took > time.Duration(n)*be.delay/2 {
+		t.Fatalf("batch of %d writes took %v: sub-writes were serialized", n, took)
+	}
+	if be.peak < 2 {
+		t.Fatalf("peak concurrent backend writes = %d, want > 1", be.peak)
+	}
+	if err := cc.Ping(ctx); err != nil {
+		t.Fatalf("ping after batch: %v", err)
+	}
+}
+
+// TestBatchWriteRunIsReadBarrier: a run of consecutive writes is flushed
+// (all applied) before a following read runs, so the reads see the written
+// data — not a partial run.
+func TestBatchWriteRunIsReadBarrier(t *testing.T) {
+	be := &delayWriteBackend{memBackend: newMemBackend(1 << 20), delay: time.Millisecond}
+	addr, shutdown := startServer(t, be)
+	defer shutdown()
+	cc, err := Dial(addr, "vol0", 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cc.Close()
+	ctx := context.Background()
+
+	// A run of two writes (distinct OIDs), then a read of each. Both reads
+	// must see the written data: the whole write run is applied before the
+	// reads run.
+	reqs := []BatchReq{
+		{Op: OpWrite, OID: 400, Payload: bytes.Repeat([]byte{0x11}, 4096)},
+		{Op: OpWrite, OID: 401, Payload: bytes.Repeat([]byte{0x22}, 4096)},
+		{Op: OpRead, OID: 400, P: make([]byte, 4096)},
+		{Op: OpRead, OID: 401, P: make([]byte, 4096)},
+	}
+	results := make([]BatchResult, len(reqs))
+	if err := cc.Batch(ctx, reqs, results); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+	for i, r := range results {
+		if r.Status != StatusOK {
+			t.Fatalf("sub-op %d: %+v", i, r)
+		}
+	}
+	if !bytes.Equal(reqs[2].P, bytes.Repeat([]byte{0x11}, 4096)) {
+		t.Fatal("read of OID 400 saw a partial write run")
+	}
+	if !bytes.Equal(reqs[3].P, bytes.Repeat([]byte{0x22}, 4096)) {
+		t.Fatal("read of OID 401 saw a partial write run")
+	}
+}
+
 // TestBatchWriteIsReadBarrier: reads are only parallelized within a run;
 // a write sub-op splits runs, so the read before it sees the old data and
 // the read after it sees the new data.
