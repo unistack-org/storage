@@ -175,9 +175,7 @@ func main() {
 	exportDir := flag.String("export-dir", "", "base directory for relative -export image paths")
 	trim := flag.Bool("trim", true, "advertise and handle TRIM (punches holes: Linux fallocate, darwin APFS F_PUNCHHOLE)")
 	writeZeroes := flag.Bool("write-zeroes", true, "advertise and handle WRITE_ZEROES")
-	vduseReadAhead := flag.Bool("vduse-readahead", true, "with -vduse: prefetch a window on sequential guest read runs (ideas §3.8); disable to force one backend read per request")
-	vduseReadAheadWindow := flag.Int("vduse-readahead-window", 0, "with -vduse-readahead: prefetch window bytes per queue (default 262144 = 256 KiB)")
-	vduseQueues := flag.Int("vduse-queues", 1, "with -vduse: virtqueues per device (VIRTIO_BLK_F_MQ multi-queue); 1 = single queue (default)")
+	vduseFlagVals := registerVDUSEFlags(flag.CommandLine)
 	storeMode := flag.Bool("store", false, "treat export paths as object-store directories (phase-1 data path) instead of sparse files")
 	direct := flag.Bool("direct", false, "request O_DIRECT (Linux) on object files: with -store for export backends, and for hosted -data-dir OSDs in a cluster (data I/O goes through the store's alignment-safe direct path; with -async-ring, 512-aligned transfers additionally go through the ring zero-copy, unaligned ones through the split path)")
 	localDirectCall := flag.Bool("local-direct-call", true, "with -meta-dir: for OSDs hosted in this process, call the OSD request path directly in-process instead of over the in-process socketpair (same admission, QoS, epoch fencing, dispatch and metrics as the wire path, but no socket, no framing and no serving goroutine); the socketpair transport is still used for OSDs reached over the network; -local-direct-call=false restores the socketpair path")
@@ -703,7 +701,7 @@ func main() {
 			}()
 		}
 		if *httpAddr != "" || len(vduseSpecs) > 0 {
-			vdm = newVDUSEManager(logger, vduseFlags{Trim: *trim, WriteZeroes: *writeZeroes, ReadAhead: *vduseReadAhead, ReadAheadWindow: *vduseReadAheadWindow, Queues: *vduseQueues})
+			vdm = newVDUSEManager(logger, vduseFlags{Trim: *trim, WriteZeroes: *writeZeroes, ReadAhead: vduseFlagVals.ReadAhead, ReadAheadWindow: vduseFlagVals.ReadAheadWindow, Queues: vduseFlagVals.Queues, BounceSize: vduseFlagVals.BounceSize})
 		}
 		if *httpAddr != "" || len(vubSpecs) > 0 {
 			vubm = newVUBManager(logger, vubFlags{Trim: *trim, WriteZeroes: *writeZeroes, Queues: *vubQueues, Workers: *vubWorkers})
@@ -903,7 +901,7 @@ func main() {
 	}
 
 	if len(vduseSpecs) > 0 {
-		vdm, err := startVDUSE(ctx, logger, es, vduseSpecs, *trim, *writeZeroes, *vduseReadAhead, *vduseReadAheadWindow, *vduseQueues)
+		vdm, err := startVDUSE(ctx, logger, es, vduseSpecs, *trim, *writeZeroes, vduseFlagVals.ReadAhead, vduseFlagVals.ReadAheadWindow, vduseFlagVals.Queues, vduseFlagVals.BounceSize)
 		if err != nil {
 			logger.Fatalf("vduse: %v", err)
 		}

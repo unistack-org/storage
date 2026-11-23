@@ -2,9 +2,30 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"strings"
 )
+
+// vduseFlagValues holds the parsed -vduse-* flags.
+type vduseFlagValues struct {
+	ReadAhead       bool
+	ReadAheadWindow int
+	Queues          int
+	BounceSize      uint64
+}
+
+// registerVDUSEFlags registers the -vduse-* flags on fs and returns the
+// parsed values. Kept out of main() so the flag names, defaults and
+// types are testable in isolation.
+func registerVDUSEFlags(fs *flag.FlagSet) *vduseFlagValues {
+	v := &vduseFlagValues{}
+	fs.BoolVar(&v.ReadAhead, "vduse-readahead", true, "with -vduse: prefetch a window on sequential guest read runs (ideas §3.8); disable to force one backend read per request")
+	fs.IntVar(&v.ReadAheadWindow, "vduse-readahead-window", 0, "with -vduse-readahead: prefetch window bytes per queue (default 262144 = 256 KiB)")
+	fs.IntVar(&v.Queues, "vduse-queues", 1, "with -vduse: virtqueues per device (VIRTIO_BLK_F_MQ multi-queue); 1 = single queue (default)")
+	fs.Uint64Var(&v.BounceSize, "vduse-bounce-size", 0, "with -vduse: virtio-vdpa bounce buffer bytes for freshly created devices (writes /sys/class/vduse/<name>/bounce_size); 0 = leave the kernel default (64 MiB) untouched")
+	return v
+}
 
 // vduseDeviceInfo is the admin-facing view of one live VDUSE device.
 type vduseDeviceInfo struct {
@@ -27,6 +48,9 @@ type vduseFlags struct {
 	// Queues is the number of virtqueues per device (VIRTIO_BLK_F_MQ);
 	// 0/1 means a single queue, the historical behaviour.
 	Queues int
+	// BounceSize sets the kernel virtio-vdpa bounce buffer (bytes) for
+	// freshly created devices; 0 leaves the kernel default (64 MiB).
+	BounceSize uint64
 }
 
 // parseVDUSESpec splits "export" / "export=devname".

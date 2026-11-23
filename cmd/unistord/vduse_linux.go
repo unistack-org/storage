@@ -196,6 +196,7 @@ func (m *vduseManager) create(ctx context.Context, devname, volume string, be vd
 		ReadOnly:        readOnly,
 		ReadAhead:       m.flags.ReadAhead,
 		ReadAheadWindow: m.flags.ReadAheadWindow,
+		BounceSize:      m.flags.BounceSize,
 	}, be)
 	if err != nil {
 		stop()
@@ -257,8 +258,8 @@ func (m *vduseManager) closeAll() {
 // manager's closeAll with the shutdown coordinator, so the quiesce is
 // synchronous and bounded on SIGTERM — startVDUSE does not spawn its own
 // closeAll goroutine (that would double-close the devices).
-func startVDUSE(ctx context.Context, logger *log.Logger, es []*nbd.Export, specs []string, trim, writeZeroes, readAhead bool, readAheadWindow, queues int) (*vduseManager, error) {
-	m := newVDUSEManager(logger, vduseFlags{Trim: trim, WriteZeroes: writeZeroes, ReadAhead: readAhead, ReadAheadWindow: readAheadWindow, Queues: queues})
+func startVDUSE(ctx context.Context, logger *log.Logger, es []*nbd.Export, specs []string, trim, writeZeroes, readAhead bool, readAheadWindow, queues int, bounceSize uint64) (*vduseManager, error) {
+	m := newVDUSEManager(logger, vduseFlags{Trim: trim, WriteZeroes: writeZeroes, ReadAhead: readAhead, ReadAheadWindow: readAheadWindow, Queues: queues, BounceSize: bounceSize})
 	if err := m.start(ctx, es, specs); err != nil {
 		return nil, err
 	}

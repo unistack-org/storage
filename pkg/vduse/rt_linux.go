@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -127,6 +128,20 @@ func CreateDevice(name string, nq uint16, features uint64, config []byte) error 
 	cfg := buildDevConfig(name, nq, features, config)
 	if _, err := ioctl(cf.Fd(), iocCreateDev, unsafe.Pointer(&cfg[0])); err != nil {
 		return fmt.Errorf("vduse: create dev %q: %w", name, err)
+	}
+	return nil
+}
+
+// setBounceSize writes the virtio-vdpa bounce buffer size (bytes) for a
+// freshly created device. The kernel exposes it at
+// /sys/class/vduse/<name>/bounce_size and resets it to the 64 MiB
+// default on every (re)create, so it must be set after CreateDevice and
+// before the driver attaches. A missing file (older kernel) is reported
+// as an error by the caller, which treats it as non-fatal.
+func setBounceSize(name string, size uint64) error {
+	path := "/sys/class/vduse/" + name + "/bounce_size"
+	if err := os.WriteFile(path, []byte(strconv.FormatUint(size, 10)), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
 }
@@ -497,6 +512,12 @@ type Options struct {
 	// ReadAheadWindow bounds the prefetched window per queue in
 	// bytes; 0 selects the default.
 	ReadAheadWindow int
+	// BounceSize sets the kernel's virtio-vdpa bounce buffer (in bytes)
+	// for a freshly created device by writing /sys/class/vduse/<name>/
+	// bounce_size. 0 leaves the kernel default (64 MiB) untouched.
+	// Applied only to devices this session creates, not ones it
+	// reattaches to (a live guest's buffer is already in use).
+	BounceSize uint64
 }
 
 // NewDevice creates (or reattaches to) the kernel device and opens it,
@@ -536,6 +557,17 @@ func NewDevice(name string, opts Options, be Backend) (*Device, error) {
 		features := FeatureMask(opts.Trim, opts.WriteZeroes, opts.ReadOnly, nq > 1)
 		if err := CreateDevice(name, nq, features, ConfigSpace(be.Size(), nq)); err != nil {
 			return nil, err
+		}
+		// Set the bounce buffer before any driver attaches: the kernel
+		// resets it to the 64 MiB default on (re)create, and a live
+		// guest's buffer is already in use, so only a freshly created
+		// device can be resized. A write failure is non-fatal — the
+		// device still works at the kernel default.
+		if opts.BounceSize > 0 {
+			if err := setBounceSize(name, opts.BounceSize); err != nil {
+				fmt.Fprintf(os.Stderr, "vduse: set bounce_size %d on %q: %v (continuing with kernel default)\n",
+					opts.BounceSize, name, err)
+			}
 		}
 	}
 	df, err := os.OpenFile("/dev/vduse/"+name, os.O_RDWR, 0)
