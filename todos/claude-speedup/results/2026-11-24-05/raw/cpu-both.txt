@@ -1,0 +1,40 @@
+=== 05a-baseline cpu.txt ===
+randread4k-qd1 r1 rc=0 cpu_ns=4203342000 wall_ns=38363724625
+randread4k-qd1 r2 rc=0 cpu_ns=3886153000 wall_ns=39114608328
+randread4k-qd1 r3 rc=0 cpu_ns=4480837000 wall_ns=39234498468
+randread4k-qd128 r1 rc=0 cpu_ns=145038622000 wall_ns=35565825286
+randread4k-qd128 r2 rc=0 cpu_ns=146250818000 wall_ns=35567391002
+randread4k-qd128 r3 rc=0 cpu_ns=145683650000 wall_ns=35562123223
+randwrite4k-qd1 r1 rc=0 cpu_ns=51711402000 wall_ns=35565972271
+randwrite4k-qd1 r2 rc=0 cpu_ns=50392223000 wall_ns=39699038759
+randwrite4k-qd1 r3 rc=0 cpu_ns=60622310000 wall_ns=35566740171
+randwrite4k-qd128 r1 rc=0 cpu_ns=313637471000 wall_ns=35565478225
+randwrite4k-qd128 r2 rc=0 cpu_ns=316447581000 wall_ns=35568227270
+randwrite4k-qd128 r3 rc=0 cpu_ns=317422044000 wall_ns=35565541714
+read1m-qd16 r1 rc=0 cpu_ns=89672441000 wall_ns=35565495557
+read1m-qd16 r2 rc=0 cpu_ns=89719648000 wall_ns=35561676695
+read1m-qd16 r3 rc=0 cpu_ns=89350873000 wall_ns=35562746131
+write1m-qd16 r1 rc=0 cpu_ns=92651573000 wall_ns=37338036638
+write1m-qd16 r2 rc=0 cpu_ns=116532386000 wall_ns=35586485191
+write1m-qd16 r3 rc=0 cpu_ns=155857888000 wall_ns=35586989386
+mem_peak=590057472
+=== 05b-batchwait cpu.txt ===
+randread4k-qd1 r1 rc=0 cpu_ns=8252085000 wall_ns=36626628536
+randread4k-qd1 r2 rc=0 cpu_ns=6591902000 wall_ns=37117043351
+randread4k-qd1 r3 rc=0 cpu_ns=4258910000 wall_ns=39930713337
+randread4k-qd128 r1 rc=0 cpu_ns=143723764000 wall_ns=35562430820
+randread4k-qd128 r2 rc=0 cpu_ns=146445929000 wall_ns=35565752258
+randread4k-qd128 r3 rc=0 cpu_ns=145964289000 wall_ns=35570388243
+randwrite4k-qd1 r1 rc=0 cpu_ns=60356492000 wall_ns=35572020053
+randwrite4k-qd1 r2 rc=0 cpu_ns=60583485000 wall_ns=35564347955
+randwrite4k-qd1 r3 rc=0 cpu_ns=60481254000 wall_ns=35562498957
+randwrite4k-qd128 r1 rc=0 cpu_ns=316506071000 wall_ns=35566534716
+randwrite4k-qd128 r2 rc=0 cpu_ns=316770602000 wall_ns=35567271658
+randwrite4k-qd128 r3 rc=0 cpu_ns=315366227000 wall_ns=35567072334
+read1m-qd16 r1 rc=0 cpu_ns=93583214000 wall_ns=35564290417
+read1m-qd16 r2 rc=0 cpu_ns=90533301000 wall_ns=35562319020
+read1m-qd16 r3 rc=0 cpu_ns=90318422000 wall_ns=35564707960
+write1m-qd16 r1 rc=0 cpu_ns=123893027000 wall_ns=35584585458
+write1m-qd16 r2 rc=0 cpu_ns=142871130000 wall_ns=35586573757
+write1m-qd16 r3 rc=0 cpu_ns=126341022000 wall_ns=35590717037
+mem_peak=729554944
