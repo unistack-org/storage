@@ -182,6 +182,7 @@ func main() {
 	prealloc := flag.Bool("preallocate", false, "with -store: fallocate each new object to full size")
 	asyncRing := flag.Int("async-ring", 0, "with -store: route object reads/writes through the async I/O ring (io_uring on Linux, worker-pool fallback elsewhere); value = ring depth, e.g. 128; 0 = plain pread/pwrite")
 	ringPinCPU := flag.String("ring-pin-cpu", "", "with -async-ring: pin the ring's worker threads to this CPU set (Linux cpulist syntax, e.g. \"2\" or \"2-3\"); empty = scheduler default")
+	ringBatchWait := flag.Duration("ring-batch-wait", 0, "with -async-ring: how long the ring's submit loop waits for more queued ops before issuing an io_uring_enter, coalescing a burst into one larger submit (e.g. 200us); 0 = kick the moment the work channel is empty (default)")
 	ringArenaSlots := flag.Int("ring-arena-slots", 0, "with -async-ring: registered buffer arena size in slots (io_uring fixed buffers: the kernel pins the arena once, ring ops skip per-I/O page pinning); 0 = plain buffers, e.g. 128")
 	ringArenaSlot := flag.Int("ring-arena-slot", 64<<10, "with -ring-arena-slots: slot size in bytes; I/O larger than a slot takes the plain path")
 	ringHugePages := flag.Bool("ring-hugepages", false, "with -ring-arena-slots: back the arena with huge pages (Linux MADV_HUGEPAGE; advisory) to shrink TLB pressure")
@@ -663,6 +664,7 @@ func main() {
 			atomicSize:      *atomicSize,
 			asyncRing:       *asyncRing,
 			ringPinCPUs:     *ringPinCPU,
+			ringBatchWait:   *ringBatchWait,
 			ringArena:       *ringArenaSlots,
 			ringArenaSz:     *ringArenaSlot,
 			ringHugepages:   *ringHugePages,
@@ -881,7 +883,7 @@ func main() {
 				logger.Fatalf("bad size in -export %q: %v", spec, err)
 			}
 		}
-		b, err := newBackend(*storeMode, path, size, *direct, *prealloc, commitMode, *fsyncBatch, *asyncRing, *ringPinCPU, *ringArenaSlots, *ringArenaSlot, *ringHugePages, *intentLog, *atomicWrites, *atomicSize)
+		b, err := newBackend(*storeMode, path, size, *direct, *prealloc, commitMode, *fsyncBatch, *asyncRing, *ringPinCPU, *ringBatchWait, *ringArenaSlots, *ringArenaSlot, *ringHugePages, *intentLog, *atomicWrites, *atomicSize)
 		if err != nil {
 			logger.Fatalf("export %s: %v", name, err)
 		}
@@ -1063,6 +1065,7 @@ type clusterParams struct {
 	atomicSize      int64            // cap of one atomic write (bytes)
 	asyncRing       int              // io_uring depth for hosted OSDs
 	ringPinCPUs     string           // OSD ring worker pinning
+	ringBatchWait   time.Duration    // OSD ring submit batch-fill wait
 	ringArena       int              // OSD registered-buffer arena slots
 	ringArenaSz     int              // arena slot bytes
 	ringHugepages   bool             // arena on huge pages
@@ -1180,6 +1183,7 @@ func clusterBoot(ctx context.Context, p clusterParams, local *localDirect) error
 			AtomicSize:     p.atomicSize,
 			AsyncRing:      p.asyncRing,
 			RingPinCPUs:    p.ringPinCPUs,
+			RingBatchWait:  p.ringBatchWait,
 			RingArenaSlots: p.ringArena,
 			RingArenaSlot:  p.ringArenaSz,
 			RingHugePages:  p.ringHugepages,
@@ -1419,7 +1423,7 @@ func parseOSDSpec(spec string) (id int32, dataDir, addr, ctrlAddr string, err er
 
 // newBackend builds the export backend: a plain sparse file (MVP
 // default) or, with -store, the phase-1 object-store data path.
-func newBackend(storeMode bool, path string, size uint64, direct, prealloc bool, commitMode store.CommitMode, fsyncBatch time.Duration, asyncRing int, ringPinCPU string, ringArenaSlots, ringArenaSlot int, ringHugePages bool, intentLog bool, atomicWrites bool, atomicSize int64) (nbd.Backend, error) {
+func newBackend(storeMode bool, path string, size uint64, direct, prealloc bool, commitMode store.CommitMode, fsyncBatch time.Duration, asyncRing int, ringPinCPU string, ringBatchWait time.Duration, ringArenaSlots, ringArenaSlot int, ringHugePages bool, intentLog bool, atomicWrites bool, atomicSize int64) (nbd.Backend, error) {
 	if !storeMode {
 		return nbd.NewFileBackend(path, size)
 	}
@@ -1433,6 +1437,7 @@ func newBackend(storeMode bool, path string, size uint64, direct, prealloc bool,
 		FsyncBatch:     fsyncBatch,
 		AsyncRing:      asyncRing,
 		RingPinCPUs:    ringPinCPU,
+		RingBatchWait:  ringBatchWait,
 		RingArenaSlots: ringArenaSlots,
 		RingArenaSlot:  ringArenaSlot,
 		RingHugePages:  ringHugePages,

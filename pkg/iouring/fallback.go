@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 )
 
 // New returns the portable fallback ring: a fixed worker pool running
@@ -17,6 +18,13 @@ func New(entries int) (Ring, error) { return newPinned(entries, nil) }
 // pin() runs on each worker's OS thread before any work (affinity is
 // a no-op off Linux, so the hook exists for API parity).
 func NewPinned(entries int, pin func()) (Ring, error) {
+	return newPinned(entries, pin)
+}
+
+// NewPinnedWithBatchWait is the fallback variant of the Linux
+// NewPinnedWithBatchWait. The fallback has no submit loop to batch, so
+// batchWait is accepted for API parity and ignored.
+func NewPinnedWithBatchWait(entries int, pin func(), batchWait time.Duration) (Ring, error) {
 	return newPinned(entries, pin)
 }
 

@@ -139,6 +139,12 @@ type Options struct {
 	// between cores. Invalid sets are reported at Open; the store then
 	// runs with an unpinned ring.
 	RingPinCPUs string
+	// RingBatchWait > 0 makes the ring's submit loop wait up to this
+	// long for more queued ops before issuing an io_uring_enter,
+	// coalescing a burst into one larger submit instead of one enter
+	// per momentary gap in the work channel. 0 (the default) keeps the
+	// legacy non-blocking drain. Only meaningful with AsyncRing > 0.
+	RingBatchWait time.Duration
 	// AtomicWrites enables RWF_ATOMIC writes: on Linux kernels >=
 	// 6.11 with NVMe drives publishing an atomic write unit
 	// (atomic_write_unit_max > 0 — Micron 7450/7500, Kioxia CD7/CD8:
@@ -341,7 +347,7 @@ func New(dir string, opts Options) (*Store, error) {
 				}
 			}
 		}
-		ring, err := iouring.NewPinned(opts.AsyncRing, pin)
+		ring, err := iouring.NewPinnedWithBatchWait(opts.AsyncRing, pin, opts.RingBatchWait)
 		if err != nil {
 			// A missing ring is a performance loss, not a failure:
 			// plain pread/pwrite stays in charge.
