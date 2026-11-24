@@ -357,7 +357,10 @@ func (cc *Conn) BatchEach(ctx context.Context, reqs []BatchReq, results []BatchR
 	// sub-op's header and payload. Everything goes through the bufio
 	// writer, so the flush below is a single write syscall for a batch
 	// that fits the 128 KiB buffer — the whole point of batching.
-	var sh [BatchReqHeaderSize]byte
+	// Reuse the per-conn scratch buffers (BatchReqHeaderSize ==
+	// ReqHeaderSize, BatchRespHeaderSize == RespHeaderSize) instead of
+	// allocating a 128-byte array per call.
+	sh := cc.sreq[:]
 	outer := &cc.h
 	outer.Op, outer.Flags, outer.Seq = OpBatch, 0, cc.seq
 	// Ask for completion-order replies when the server supports it:
@@ -409,7 +412,7 @@ func (cc *Conn) BatchEach(ctx context.Context, reqs []BatchReq, results []BatchR
 	// order (Seq must match the position). In any-order mode the server
 	// sends them in completion order and the sub-op index rides in Seq,
 	// so we track which slots we have seen with a bitset.
-	var sb [BatchRespHeaderSize]byte
+	sb := cc.sresp[:]
 	if cc.batchAnyOrder {
 		var got [8]byte // MaxBatchOps=64 → 8 bytes, stack, no alloc
 		for k := 0; k < len(reqs); k++ {
@@ -682,12 +685,33 @@ func (pp *Pool) Get(ctx context.Context) (*Conn, error) {
 		}
 		if pp.Limit > 0 && pp.opened >= pp.Limit {
 			pp.mu.Unlock()
+			// The deadline carriers (deadlineCtx/detachedCtx) report a
+			// valid Deadline() but a nil Done(), so the ctx.Done() case
+			// below never fires for them. A timer on the deadline is what
+			// actually unblocks a Get waiting on a connection the pool
+			// will not free in time (e.g. every conn stuck in a read).
+			deadline, hasDeadline := ctx.Deadline()
+			var timer *time.Timer
+			var timerC <-chan time.Time
+			if hasDeadline {
+				timer = time.NewTimer(time.Until(deadline))
+				timerC = timer.C
+			}
+			var err error
 			select {
 			case <-pp.wake:
 			case <-pp.done:
-				return nil, ErrClosed
+				err = ErrClosed
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				err = ctx.Err()
+			case <-timerC:
+				err = context.DeadlineExceeded
+			}
+			if timer != nil {
+				timer.Stop()
+			}
+			if err != nil {
+				return nil, err
 			}
 			continue
 		}

@@ -1,0 +1,328 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// parallelWrites fires n distinct 4K chunk writes concurrently so the
+// per-OSD write collectors see them in the same window.
+func parallelWrites(ctx context.Context, t testing.TB, v *Volume, offsets []uint64, size int) {
+	t.Helper()
+	errs := make([]error, len(offsets))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 64)
+	for i, off := range offsets {
+		wg.Add(1)
+		go func(i int, off uint64) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			p := make([]byte, size)
+			fill(p, byte(i), i)
+			n, err := v.WriteAt(ctx, p, off)
+			if err == nil && n != size {
+				err = context.DeadlineExceeded
+			}
+			errs[i] = err
+		}(i, off)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+}
+
+func TestVolumeBatchWritesCoalesce(t *testing.T) {
+	batchEnabled = true
+	c := newCluster(t, 3)
+	c.publishMap(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const size = 128 << 20
+	if _, err := c.cl.CreateVolume(ctx, "vm0", size, 0, 3, 0, 64, "data"); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	v, err := c.cl.OpenVolume(ctx, "vm0")
+	if err != nil {
+		t.Fatalf("OpenVolume: %v", err)
+	}
+	defer v.Close()
+
+	d0, s0 := WriteBatchStats()
+
+	// Fire 1024 concurrent 4K writes: each write fans out to 3
+	// replicas, so each write collector sees ~341 slots and must form
+	// windows of up to 64. Dispatches must be far fewer than slots.
+	const chunks = 1024
+	offsets := make([]uint64, chunks)
+	for i := range offsets {
+		offsets[i] = uint64(i) * 4096
+	}
+	parallelWrites(ctx, t, v, offsets, 4096)
+
+	d1, s1 := WriteBatchStats()
+	dd, ds := d1-d0, s1-s0
+	t.Logf("write batch: %d dispatches for %d slots (avg %.1f)", dd, ds, float64(ds)/float64(max1(dd)))
+	// Each write goes to 3 replicas, so total slots ≈ chunks*3.
+	// At least chunks slots must have gone through the batcher.
+	if ds < chunks {
+		t.Fatalf("expected most writes to go through the batcher, slots=%d chunks=%d", ds, chunks)
+	}
+	if float64(ds)/float64(max1(dd)) < 2 {
+		t.Fatalf("windows too shallow: %d slots over %d dispatches", ds, dd)
+	}
+
+	// Verify data integrity.
+	got := parallelReads(ctx, t, v, offsets, 4096)
+	payload := make([]byte, 4096)
+	for i, p := range got {
+		fill(payload, byte(i), i)
+		if !bytes.Equal(p, payload) {
+			t.Fatalf("chunk %d: data mismatch", i)
+		}
+	}
+}
+
+func TestVolumeBatchWriteZeroes(t *testing.T) {
+	batchEnabled = true
+	c := newCluster(t, 3)
+	c.publishMap(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const size = 128 << 20
+	if _, err := c.cl.CreateVolume(ctx, "vm0", size, 0, 3, 0, 64, "data"); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	v, err := c.cl.OpenVolume(ctx, "vm0")
+	if err != nil {
+		t.Fatalf("OpenVolume: %v", err)
+	}
+	defer v.Close()
+
+	// Write a pattern first so the zeroing is observable.
+	const chunks = 256
+	payload := make([]byte, 4096)
+	for i := 0; i < chunks; i++ {
+		fill(payload, byte(i), i)
+		if _, err := v.WriteAt(ctx, payload, uint64(i)*4096); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+
+	d0, s0 := WriteBatchStats()
+	// Zero the first 1 MiB (256 chunks) through the batcher.
+	if err := v.WriteZeroes(ctx, 0, uint64(chunks)*4096, true); err != nil {
+		t.Fatalf("WriteZeroes: %v", err)
+	}
+	d1, s1 := WriteBatchStats()
+	dd, ds := d1-d0, s1-s0
+	t.Logf("write zeroes batch: %d dispatches for %d slots (avg %.1f)", dd, ds, float64(ds)/float64(max1(dd)))
+	// WriteZeroes splits by 4 MiB object, so 1 MiB is a single object
+	// fanned out to the 3 replicas: expect at least one batcher slot per
+	// replica, not one per 4K chunk.
+	if ds < 3 {
+		t.Fatalf("expected zeroes to go through the batcher, slots=%d", ds)
+	}
+
+	// Verify the zeroed range reads as zeros.
+	offsets := make([]uint64, chunks)
+	for i := range offsets {
+		offsets[i] = uint64(i) * 4096
+	}
+	got := parallelReads(ctx, t, v, offsets, 4096)
+	for i, p := range got {
+		for j, b := range p {
+			if b != 0 {
+				t.Fatalf("chunk %d byte %d: expected 0, got %02x", i, j, b)
+			}
+		}
+	}
+}
+
+func TestVolumeBatchWriteDisabledParity(t *testing.T) {
+	batchEnabled = false
+	defer func() { batchEnabled = true }()
+	c := newCluster(t, 3)
+	c.publishMap(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const size = 128 << 20
+	if _, err := c.cl.CreateVolume(ctx, "vm0", size, 0, 3, 0, 64, "data"); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	v, err := c.cl.OpenVolume(ctx, "vm0")
+	if err != nil {
+		t.Fatalf("OpenVolume: %v", err)
+	}
+	defer v.Close()
+
+	payload := make([]byte, 4096)
+	fill(payload, 0x5A, 7)
+	if _, err := v.WriteAt(ctx, payload, 3<<20); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	d0, s0 := WriteBatchStats()
+	p := make([]byte, 4096)
+	n, err := v.ReadAt(ctx, p, 3<<20)
+	if err != nil || n != 4096 || !bytes.Equal(p, payload) {
+		t.Fatalf("read with batching off: n=%d err=%v", n, err)
+	}
+	if d1, s1 := WriteBatchStats(); d1 != d0 || s1 != s0 {
+		t.Fatalf("write batcher ran with batchEnabled=false: (%d,%d) -> (%d,%d)", d0, s0, d1, s1)
+	}
+}
+
+func TestVolumeBatchWriteCloseUnblocks(t *testing.T) {
+	batchEnabled = true
+	c := newCluster(t, 3)
+	c.publishMap(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const size = 128 << 20
+	if _, err := c.cl.CreateVolume(ctx, "vm0", size, 0, 3, 0, 64, "data"); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	v, err := c.cl.OpenVolume(ctx, "vm0")
+	if err != nil {
+		t.Fatalf("OpenVolume: %v", err)
+	}
+
+	// Close while writes are in flight: every writer must return (no
+	// parked goroutine), with success or an error — not a hang.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			p := make([]byte, 4096)
+			fill(p, byte(i), i)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, _ = v.WriteAt(ctx, p, uint64(i)*4096)
+				runtime.Gosched()
+			}
+		}(i)
+	}
+	time.Sleep(50 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		_ = v.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("Close hung with writes in flight")
+	}
+	close(stop)
+	waitDone := make(chan struct{})
+	go func() { wg.Wait(); close(waitDone) }()
+	select {
+	case <-waitDone:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("writer parked after Close")
+	}
+}
+
+// TestVolumeBatchWriteStuckReplicaFailsOver: a batched write window
+// against a replica that never answers must fail over to the next
+// replica after writeBatchTimeout, not hold every slot of the window
+// for the transport's 30s opTimeout.
+func TestVolumeBatchWriteStuckReplicaFailsOver(t *testing.T) {
+	batchEnabled = true
+	prev := writeBatchTimeout
+	writeBatchTimeout = 200 * time.Millisecond
+	defer func() { writeBatchTimeout = prev }()
+
+	c := newCluster(t, 3)
+	// Cap the per-OSD pool so a stuck replica cannot exhaust all 64
+	// connections: with the default limit every conn in the pool ends up
+	// parked in silentConn.Read holding the caller's 60s deadline, and
+	// the batch workers + straggler replicaWrites block at Pool.Get
+	// forever, hanging Volume.Close. A small limit forces the pool to
+	// recycle conns quickly so the 200ms writeBatchTimeout can fire.
+	c.cl.SetPoolLimit(4)
+	var stall atomic.Bool
+	addrs := map[int32]string{}
+	for i, d := range c.daems {
+		addrs[int32(i)] = d.Addr()
+	}
+	c.cl.SetLocalDial(func(id int32) (net.Conn, error) {
+		nc, err := net.Dial("tcp", addrs[id])
+		if err != nil || id != 0 {
+			return nc, err
+		}
+		return &silentConn{Conn: nc, stall: &stall}, nil
+	})
+	c.publishMap(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	if _, err := c.cl.CreateVolume(ctx, "vm0", 128<<20, 0, 3, 0, 64, "data"); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	v, err := c.cl.OpenVolume(ctx, "vm0")
+	if err != nil {
+		t.Fatalf("OpenVolume: %v", err)
+	}
+
+	const chunks = 256
+	payload := make([]byte, 4096)
+	for i := 0; i < chunks; i++ {
+		fill(payload, byte(i), i)
+		if _, err := v.WriteAt(ctx, payload, uint64(i)*4096); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+	}
+	if err := v.Flush(ctx); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	stall.Store(true)
+
+	offsets := make([]uint64, chunks)
+	for i := range offsets {
+		offsets[i] = uint64(i) * 4096
+	}
+	start := time.Now()
+	parallelWrites(ctx, t, v, offsets, 4096)
+	took := time.Since(start)
+	t.Logf("%d writes with a silent stuck replica: %v", chunks, took)
+	if took > 10*time.Second {
+		t.Fatalf("writes took %v: windows waited on the stuck replica instead of failing over", took)
+	}
+
+	// Verify data integrity after failover.
+	rstart := time.Now()
+	got := parallelReads(ctx, t, v, offsets, 4096)
+	t.Logf("verify reads: %v", time.Since(rstart))
+	for i, p := range got {
+		fill(payload, byte(i), i)
+		if !bytes.Equal(p, payload) {
+			t.Fatalf("chunk %d: data mismatch after failover", i)
+		}
+	}
+
+	cstart := time.Now()
+	if err := v.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	t.Logf("volume close: %v", time.Since(cstart))
+}

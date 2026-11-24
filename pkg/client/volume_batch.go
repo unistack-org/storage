@@ -536,10 +536,15 @@ func (v *Volume) closeBatchers() {
 	v.batchMu.Lock()
 	groups := v.batchGroups
 	v.batchGroups = nil
+	wgroups := v.writeBatchGroups
+	v.writeBatchGroups = nil
 	v.batchClosed = true
 	v.batchMu.Unlock()
 	for _, bg := range groups {
 		close(bg.done)
+	}
+	for _, wg := range wgroups {
+		close(wg.done)
 	}
 	v.batchWG.Wait()
 }

@@ -1462,17 +1462,19 @@ type Volume struct {
 	allocMu sync.Mutex
 	alloc   []byte
 
-	// Read micro-batching (volume_batch.go). batchMu guards the
-	// per-OSD collector map; batchClosed is set by Close so late
-	// senders fall back to the single-op path instead of creating a
-	// collector on a dead volume. batchDisabled latches off after a
-	// peer without negotiated batch support answers, so a mixed-version
-	// cluster pays one probe, not a fallback per read.
-	batchMu       sync.Mutex
-	batchGroups   map[int32]*batchGroup
-	batchClosed   bool
-	batchWG       sync.WaitGroup
-	batchDisabled atomic.Bool
+	// Read micro-batching (volume_batch.go) and write micro-batching
+	// (volume_write_batch.go). batchMu guards both per-OSD collector
+	// maps; batchClosed is set by Close so late senders fall back to
+	// the single-op path instead of creating a collector on a dead
+	// volume. batchDisabled latches off after a peer without
+	// negotiated batch support answers, so a mixed-version cluster
+	// pays one probe, not a fallback per op.
+	batchMu          sync.Mutex
+	batchGroups      map[int32]*batchGroup
+	writeBatchGroups map[int32]*writeBatchGroup
+	batchClosed      bool
+	batchWG          sync.WaitGroup
+	batchDisabled    atomic.Bool
 
 	// wb is the optional writeback cache (Cluster.SetWriteback, ideas
 	// §3.5); nil on volumes opened while the cache is off. Immutable
@@ -1842,12 +1844,25 @@ func (v *Volume) readChunk(ctx context.Context, p []byte, index, inObj uint64) e
 		return err
 	}
 	hard := v.cluster.hardMode.Load()
+	// The backoff timer is only used in hard mode (the degraded-read
+	// wait), so it is allocated lazily to keep the common soft-mode
+	// path allocation-free.
 	var backoff time.Duration
-	timer := time.NewTimer(0)
-	if !timer.Stop() {
-		<-timer.C
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	ensureTimer := func() *time.Timer {
+		if timer == nil {
+			timer = time.NewTimer(0)
+			if !timer.Stop() {
+				<-timer.C
+			}
+		}
+		return timer
 	}
-	defer timer.Stop()
 	for attempt := 0; attempt < 2; attempt++ {
 		var scratch [maxReplicas]placement.Ref
 		refs, terr := v.targets(snap, index, scratch[:])
@@ -1862,7 +1877,7 @@ func (v *Volume) readChunk(ctx context.Context, p []byte, index, inObj uint64) e
 			// any live replica answers identically.
 			for {
 				var ok bool
-				if backoff, ok = v.cluster.sleep(ctx, timer, backoff, hardBackoffMin, hardBackoffMax); !ok {
+				if backoff, ok = v.cluster.sleep(ctx, ensureTimer(), backoff, hardBackoffMin, hardBackoffMax); !ok {
 					return ctx.Err()
 				}
 				s, rerr := v.cluster.forceRefresh(ctx)
@@ -1965,7 +1980,7 @@ func (v *Volume) readChunk(ctx context.Context, p []byte, index, inObj uint64) e
 			// are worth waiting on.
 			if hard && len(refs) > 0 {
 				if _, isProtocol := sdsnet.AsError(lastErr); !isProtocol {
-					next, ok := v.cluster.sleep(ctx, timer, backoff, hardBackoffMin, hardBackoffMax)
+					next, ok := v.cluster.sleep(ctx, ensureTimer(), backoff, hardBackoffMin, hardBackoffMax)
 					if !ok {
 						return ctx.Err()
 					}
@@ -2054,13 +2069,25 @@ func (v *Volume) writeChunk(ctx context.Context, p []byte, n uint64, index, inOb
 	hard := v.cluster.hardMode.Load()
 	// Capped backoff for the hard-semantics wait. The timer object is
 	// reused (Reset/Stop) rather than time.After, whose timers pile up
-	// until they fire when the loop runs for a long time.
+	// until they fire when the loop runs for a long time. It is only
+	// needed in hard mode (the degraded-write wait), so it is allocated
+	// lazily to keep the common soft-mode path allocation-free.
 	var backoff time.Duration
-	timer := time.NewTimer(0)
-	if !timer.Stop() {
-		<-timer.C
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	ensureTimer := func() *time.Timer {
+		if timer == nil {
+			timer = time.NewTimer(0)
+			if !timer.Stop() {
+				<-timer.C
+			}
+		}
+		return timer
 	}
-	defer timer.Stop()
 	// Soft mode caps total attempts (the original bounded retry); hard
 	// mode loops until success, ctx cancellation, or a non-transient
 	// error. A persistently stale reply is bounded in both modes: it
@@ -2080,7 +2107,7 @@ func (v *Volume) writeChunk(ctx context.Context, p []byte, n uint64, index, inOb
 			// here, watching meta, until enough replicas return —
 			// the VM's I/O resumes on its own.
 			backoff = 0
-			if err := v.awaitQuorum(ctx, index, &snap, timer, &backoff); err != nil {
+			if err := v.awaitQuorum(ctx, index, &snap, ensureTimer(), &backoff); err != nil {
 				return err
 			}
 			continue
@@ -2107,7 +2134,7 @@ func (v *Volume) writeChunk(ctx context.Context, p []byte, n uint64, index, inOb
 		// vanished before the out_time dwell marked it out). Refresh
 		// and retry on backoff; if the map itself marks the OSDs out,
 		// targets() takes over the wait above.
-		next, ok := v.cluster.sleep(ctx, timer, backoff, hardBackoffMin, hardBackoffMax)
+		next, ok := v.cluster.sleep(ctx, ensureTimer(), backoff, hardBackoffMin, hardBackoffMax)
 		if !ok {
 			return ctx.Err()
 		}
@@ -2382,10 +2409,22 @@ func (v *Volume) replicaWrite(ctx context.Context, ref placement.Ref, oid, inObj
 	if err != nil {
 		return 0, err
 	}
-	if hole {
-		err = pp.WriteZeroes(ctx, oid, inObj, n, sparse, false)
-	} else {
-		err = pp.Write(ctx, oid, inObj, p, false)
+	// Micro-batched write: coalesces concurrent chunk writes for this
+	// OSD into one round-trip. handled=false means "not applicable"
+	// (batching off/legacy peer/closing) and the single-op path below
+	// answers verbatim. A Direct pool skips the batcher: the in-process
+	// call path has no round-trip to amortise, so a single op is already
+	// as cheap as a batch could be.
+	handled := false
+	if pp.Direct == nil {
+		_, err, handled = v.batchWrite(ctx, ref, oid, inObj, p, n, hole, sparse)
+	}
+	if !handled {
+		if hole {
+			err = pp.WriteZeroes(ctx, oid, inObj, n, sparse, false)
+		} else {
+			err = pp.Write(ctx, oid, inObj, p, false)
+		}
 	}
 	if err != nil {
 		if e, ok := sdsnet.AsError(err); ok {
