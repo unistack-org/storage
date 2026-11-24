@@ -3,6 +3,7 @@ package sdsnet
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -381,5 +382,220 @@ func TestDirectReadZeroAlloc(t *testing.T) {
 	})
 	if a != 0 {
 		t.Fatalf("direct read allocated %.1f allocs/run, want 0", a)
+	}
+}
+
+// blockingWriteBackend blocks WriteAt until release is closed, so a test can
+// hold a direct call in flight and observe whether Shutdown/Close wait for it.
+type blockingWriteBackend struct {
+	*memBackend
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingWriteBackend) WriteAt(ctx context.Context, oid, off uint64, p []byte) error {
+	select {
+	case <-b.entered:
+	default:
+		close(b.entered)
+	}
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return b.memBackend.WriteAt(ctx, oid, off, p)
+}
+
+// countingBackend counts backend calls so a test can prove a rejected direct
+// call never reaches the backend.
+type countingBackend struct {
+	*memBackend
+	calls atomic.Int64
+}
+
+func (b *countingBackend) ReadAt(ctx context.Context, oid, off uint64, p []byte) (int, error) {
+	b.calls.Add(1)
+	return b.memBackend.ReadAt(ctx, oid, off, p)
+}
+
+func (b *countingBackend) WriteAt(ctx context.Context, oid, off uint64, p []byte) error {
+	b.calls.Add(1)
+	return b.memBackend.WriteAt(ctx, oid, off, p)
+}
+
+// directWriteDo issues a direct write of len(payload) bytes at off.
+func directWriteDo(t *testing.T, d *Direct, off uint64, payload []byte) (RespHeader, int) {
+	t.Helper()
+	h := ReqHeader{Op: OpWrite, OID: 1, Offset: off, Length: uint32(len(payload))}
+	return d.Do(context.Background(), &h, payload, nil)
+}
+
+// TestDirectShutdownWaitsForInflight: a direct write in flight must finish
+// before Shutdown returns, and the write must succeed.
+func TestDirectShutdownWaitsForInflight(t *testing.T) {
+	be := &blockingWriteBackend{memBackend: newMemBackend(1 << 20), entered: make(chan struct{}), release: make(chan struct{})}
+	s := &Server{Backend: be}
+	d, err := s.Direct("vol0")
+	if err != nil {
+		t.Fatalf("Direct: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rh, _ := directWriteDo(t, d, 0, make([]byte, 4096))
+		if rh.Status != StatusOK {
+			t.Errorf("in-flight write status = %d, want StatusOK", rh.Status)
+		}
+	}()
+	<-be.entered // the write is inside the backend now
+
+	shutDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		shutDone <- s.Shutdown(ctx)
+	}()
+
+	// Shutdown must not return while the direct call is still in flight.
+	select {
+	case <-shutDone:
+		t.Fatal("Shutdown returned while a direct call was still in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(be.release)
+	<-done
+
+	select {
+	case err := <-shutDone:
+		if err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown did not return after the in-flight call finished")
+	}
+}
+
+// TestDirectCloseWaitsForInflight: same as above, for Close.
+func TestDirectCloseWaitsForInflight(t *testing.T) {
+	be := &blockingWriteBackend{memBackend: newMemBackend(1 << 20), entered: make(chan struct{}), release: make(chan struct{})}
+	s := &Server{Backend: be}
+	d, err := s.Direct("vol0")
+	if err != nil {
+		t.Fatalf("Direct: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rh, _ := directWriteDo(t, d, 0, make([]byte, 4096))
+		if rh.Status != StatusOK {
+			t.Errorf("in-flight write status = %d, want StatusOK", rh.Status)
+		}
+	}()
+	<-be.entered // the write is inside the backend now
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- s.Close()
+	}()
+
+	// Close must not return while the direct call is still in flight.
+	select {
+	case <-closeDone:
+		t.Fatal("Close returned while a direct call was still in flight")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(be.release)
+	<-done
+
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close did not return after the in-flight call finished")
+	}
+}
+
+// TestDirectAfterStop: after Shutdown (and after Close) a new direct call
+// returns StatusIO without touching the backend.
+func TestDirectAfterStop(t *testing.T) {
+	t.Run("shutdown", func(t *testing.T) {
+		be := &countingBackend{memBackend: newMemBackend(1 << 20)}
+		s := &Server{Backend: be}
+		d, err := s.Direct("vol0")
+		if err != nil {
+			t.Fatalf("Direct: %v", err)
+		}
+		if err := s.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		h := ReqHeader{Op: OpRead, OID: 1, Offset: 0, Length: 4096}
+		out := make([]byte, 4096)
+		rh, n := d.Do(context.Background(), &h, nil, out)
+		if rh.Status != StatusIO {
+			t.Fatalf("status = %d, want StatusIO", rh.Status)
+		}
+		if n != 0 {
+			t.Fatalf("n = %d, want 0", n)
+		}
+		if c := be.calls.Load(); c != 0 {
+			t.Fatalf("backend calls = %d, want 0", c)
+		}
+	})
+	t.Run("close", func(t *testing.T) {
+		be := &countingBackend{memBackend: newMemBackend(1 << 20)}
+		s := &Server{Backend: be}
+		d, err := s.Direct("vol0")
+		if err != nil {
+			t.Fatalf("Direct: %v", err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		h := ReqHeader{Op: OpRead, OID: 1, Offset: 0, Length: 4096}
+		out := make([]byte, 4096)
+		rh, n := d.Do(context.Background(), &h, nil, out)
+		if rh.Status != StatusIO {
+			t.Fatalf("status = %d, want StatusIO", rh.Status)
+		}
+		if n != 0 {
+			t.Fatalf("n = %d, want 0", n)
+		}
+		if c := be.calls.Load(); c != 0 {
+			t.Fatalf("backend calls = %d, want 0", c)
+		}
+	})
+}
+
+// TestDirectConcurrentShutdown: concurrent direct calls and Shutdown must not
+// race (run with -race).
+func TestDirectConcurrentShutdown(t *testing.T) {
+	for i := 0; i < 5; i++ {
+		be := newMemBackend(1 << 20)
+		s := &Server{Backend: be}
+		d, err := s.Direct("vol0")
+		if err != nil {
+			t.Fatalf("Direct: %v", err)
+		}
+		var wg sync.WaitGroup
+		for g := 0; g < 8; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 20; j++ {
+					directWriteDo(t, d, uint64(j*4096), make([]byte, 4096))
+				}
+			}()
+		}
+		wg.Wait()
+		if err := s.Shutdown(context.Background()); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
 	}
 }

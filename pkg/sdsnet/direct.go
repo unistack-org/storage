@@ -44,7 +44,14 @@ func (s *Server) Direct(export string) (*Direct, error) {
 // payload is the data to write. For OpStatFS, out must be at least 24
 // bytes and receives the usage/free/total payload; the returned int is 24.
 // Do never retains out or payload after returning.
+//
+// Do registers the call as in-flight before its draining check and
+// unregisters it on return, so Shutdown and Close do not return while a
+// direct call is still running: a call started before the stop completes
+// before the server (and the store behind it) is closed.
 func (d *Direct) Do(ctx context.Context, h *ReqHeader, payload, out []byte) (RespHeader, int) {
+	d.s.directEnter()
+	defer d.s.directLeave()
 	// Graceful drain: the server is shutting down. A wire connection would
 	// just close here; in-process we answer StatusIO so the client retries
 	// on another replica.

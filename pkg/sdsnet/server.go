@@ -103,10 +103,19 @@ type Server struct {
 	Logf func(format string, args ...any)
 
 	minEpoch atomic.Uint32
-	// draining is set by Shutdown: connection loops finish the request
-	// in flight, answer further requests with StatusIO (clients retry
-	// elsewhere), and exit.
+	// draining is set by Shutdown (and Close): connection loops finish
+	// the request in flight, answer further requests with StatusIO
+	// (clients retry elsewhere), and exit. Direct calls answer StatusIO
+	// too, and Shutdown/Close wait for the in-flight ones to finish.
 	draining atomic.Bool
+
+	// directMu guards directInflight and directCond: the count of
+	// in-flight in-process (Direct.Do) calls. Shutdown/Close wait for it
+	// to reach zero so a direct call never runs on a store the caller is
+	// about to close.
+	directMu       sync.Mutex
+	directInflight int
+	directCond     *sync.Cond
 
 	mu        sync.Mutex
 	listeners []net.Listener
@@ -291,6 +300,46 @@ func (s *Server) Addr() string {
 	return s.listeners[0].Addr().String()
 }
 
+// directCondLocked returns the cond used to wait for in-flight in-process
+// calls to drain, creating it on first use. Callers must hold s.directMu.
+func (s *Server) directCondLocked() *sync.Cond {
+	if s.directCond == nil {
+		s.directCond = sync.NewCond(&s.directMu)
+	}
+	return s.directCond
+}
+
+// directEnter registers an in-process call as in-flight. Do calls it before
+// its draining check, so Shutdown/Close (which set draining and then wait
+// for the count to reach zero) always observe a call that is about to run.
+func (s *Server) directEnter() {
+	s.directMu.Lock()
+	s.directInflight++
+	s.directMu.Unlock()
+}
+
+// directLeave unregisters an in-process call; the last one to leave wakes
+// any Shutdown/Close blocked in directWaitAll.
+func (s *Server) directLeave() {
+	s.directMu.Lock()
+	s.directInflight--
+	if s.directInflight == 0 {
+		s.directCondLocked().Broadcast()
+	}
+	s.directMu.Unlock()
+}
+
+// directWaitAll blocks until every in-flight in-process call has finished.
+// Close calls it unconditionally; Shutdown calls it from the goroutine that
+// signals done, so its ctx can still force an early return.
+func (s *Server) directWaitAll() {
+	s.directMu.Lock()
+	defer s.directMu.Unlock()
+	for s.directInflight > 0 {
+		s.directCondLocked().Wait()
+	}
+}
+
 // Close stops accepting and waits for per-connection goroutines. Call it
 // concurrently with Serve.
 func (s *Server) Close() error {
@@ -314,7 +363,12 @@ func (s *Server) Close() error {
 		c.Close()
 	}
 	s.mu.Unlock()
+	// Mark draining before waiting so a direct call that starts now is
+	// counted (directEnter runs before its draining check) and answered
+	// StatusIO; in-flight ones finish before Close returns.
+	s.draining.Store(true)
 	s.wg.Wait()
+	s.directWaitAll()
 	return err
 }
 
@@ -349,6 +403,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		s.wg.Wait()
+		// In-process calls are not tracked by s.wg; wait for them too so a
+		// direct call started before Shutdown never runs on a store the
+		// caller is about to close.
+		s.directWaitAll()
 		close(done)
 	}()
 	tick := time.NewTicker(20 * time.Millisecond)
