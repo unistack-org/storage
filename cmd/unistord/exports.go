@@ -36,7 +36,7 @@ type exportHub struct {
 	vols   map[string]*client.Volume // runtime nbd exports: open volume handles
 	vduse  *vduseManager
 	vub    *vubManager
-	nlink  *nbdNetlinkManager        // kernel NBD devices via generic netlink (nil when unused)
+	nlink  *nbdNetlinkManager // kernel NBD devices via generic netlink (nil when unused)
 
 	// metrics feeds the per-export QoS sustained gauges for runtime
 	// NBD exports; nil when metrics are disabled (nil-safe methods).

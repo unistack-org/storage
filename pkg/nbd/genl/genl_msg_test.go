@@ -267,8 +267,8 @@ func TestParseAttrsRealGetFamilyResponse(t *testing.T) {
 	attrs := parseAttrs(buf[nlmsgHdrLen+genlHdrLen:])
 
 	var (
-		familyName string
-		familyID   uint16
+		familyName         string
+		familyID           uint16
 		foundName, foundID bool
 	)
 	for _, a := range attrs {

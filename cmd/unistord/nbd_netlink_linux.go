@@ -236,9 +236,9 @@ func (m *nbdNetlinkManager) createDeviceLocked(name string, be nbd.Backend, read
 		// would tear the device down ~1s after connect. The daemon is a
 		// long-lived server that owns the socket, so it manages the device
 		// lifecycle explicitly via netlink Disconnect (closeAll) instead.
-		ClientFlags:   0,
-		BackendID:     name,
-		SocketFDs:     []int{kernelFD},
+		ClientFlags: 0,
+		BackendID:   name,
+		SocketFDs:   []int{kernelFD},
 		// Bound how long in-flight I/O waits for a reconnect if the daemon
 		// dies mid-flight; without it the kernel holds the request until the
 		// block-layer timeout (30-180s) fires.
