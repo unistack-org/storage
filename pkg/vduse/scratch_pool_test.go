@@ -41,26 +41,39 @@ func TestScratchPool(t *testing.T) {
 	// before the put and still visible after the get.
 	const n = 1 << 20
 	b := getScratch(n)
+	if len(b) != n {
+		t.Fatalf("getScratch(%d): len = %d, want %d", n, len(b), n)
+	}
 	b[0] = 0xAB
 	putScratch(b)
 	b2 := getScratch(n)
-	if b2[0] != 0xAB {
+	if len(b2) != n {
+		t.Fatalf("getScratch(%d): len = %d, want %d", n, len(b2), n)
+	}
+	// Under -race, sync.Pool deliberately discards pooled elements (to
+	// surface races that reuse would hide), so the marker can be lost on
+	// a fresh buffer. Assert reuse only when the race detector is off.
+	if !raceEnabled && b2[0] != 0xAB {
 		t.Errorf("pooled buffer not reused: marker 0xAB lost after get")
 	}
 	putScratch(b2)
 
 	// The get/put cycle must not allocate the large buffer — at most the
 	// tiny pool-wrapper header. Bound it well below the buffer size.
-	var m0, m1 runtime.MemStats
-	runtime.ReadMemStats(&m0)
-	for i := 0; i < 100; i++ {
-		bb := getScratch(n)
-		putScratch(bb)
-	}
-	runtime.ReadMemStats(&m1)
-	perIter := m1.TotalAlloc - m0.TotalAlloc
-	if perIter >= uint64(n) {
-		t.Errorf("pooled get/put allocated %d bytes over 100 iters (>= buffer size %d); buffer not being reused", perIter, n)
+	// Under -race the pool discards elements, so the bound would be
+	// violated by design; skip it when the race detector is on.
+	if !raceEnabled {
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		for i := 0; i < 100; i++ {
+			bb := getScratch(n)
+			putScratch(bb)
+		}
+		runtime.ReadMemStats(&m1)
+		perIter := m1.TotalAlloc - m0.TotalAlloc
+		if perIter >= uint64(n) {
+			t.Errorf("pooled get/put allocated %d bytes over 100 iters (>= buffer size %d); buffer not being reused", perIter, n)
+		}
 	}
 
 	// An unpooled (oversized) get must allocate the full buffer.
