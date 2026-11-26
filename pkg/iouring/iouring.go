@@ -99,6 +99,13 @@ type Ring interface {
 	// UnregisterBuffer drops a registered buffer. No-op on the portable
 	// implementation.
 	UnregisterBuffer(index int)
+	// SubmitStats reports how many kernel submissions the ring has issued
+	// and how many ops it has handed to the kernel. On Linux the first
+	// value counts io_uring_enter calls and the second the ops submitted;
+	// with a batch-fill window a burst of N ops yields ops == N and
+	// enters < N. The portable implementation has no kernel submission,
+	// so it always reports (0, 0).
+	SubmitStats() (enters, ops uint64)
 	// Close stops the ring; all queued callbacks fire with ErrClosed.
 	Close() error
 }

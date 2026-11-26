@@ -160,6 +160,12 @@ func (r *fallbackRing) SubmitSingle(op Op) error {
 	return nil
 }
 
+// SubmitStats reports (0, 0): the portable path has no kernel submission
+// to count, so the batch-fill observability is a Linux-only concern.
+func (r *fallbackRing) SubmitStats() (enters, ops uint64) {
+	return 0, 0
+}
+
 func (r *fallbackRing) Close() error {
 	r.mu.Lock()
 	if r.closed {

@@ -142,6 +142,13 @@ type uring struct {
 	// lastEnterLog rate-limits completionLoop's enter-error logging to
 	// one line per second so a persistent fault cannot flood the log.
 	lastEnterLog atomic.Int64
+
+	// submitEnters counts io_uring_enter calls issued by the submit loop
+	// (kick) and submitOps counts the ops handed to the kernel. Together
+	// they let a stand prove the batch-fill window coalesces bursts into
+	// fewer enters (enters < ops) instead of one enter per op.
+	submitEnters atomic.Uint64
+	submitOps    atomic.Uint64
 }
 
 func uringSetup(entries uint32) (int, ioParams, error) {
@@ -310,6 +317,14 @@ func (r *uring) submitLoop() {
 	if cap > 128 {
 		cap = 128
 	}
+	// batchTimer is the reusable timer for the batch-fill window: Reset
+	// before each wait, Stop+drained after, so no timer is allocated per
+	// empty pass (time.After would allocate one on every pass).
+	var batchTimer *time.Timer
+	if r.batchWait > 0 {
+		batchTimer = time.NewTimer(r.batchWait)
+		defer batchTimer.Stop()
+	}
 	for {
 		first, ok := <-r.work
 		if !ok {
@@ -339,6 +354,16 @@ func (r *uring) submitLoop() {
 			if r.batchWait <= 0 {
 				break collect
 			}
+			// Reuse the loop's timer: Stop and drain any stale fire
+			// before Reset, otherwise a leftover tick would shorten the
+			// window. The channel is empty here, so the timer cannot
+			// fire while we are not in the select.
+			batchTimer.Stop()
+			select {
+			case <-batchTimer.C:
+			default:
+			}
+			batchTimer.Reset(r.batchWait)
 			select {
 			case op, ok2 := <-r.work:
 				if !ok2 {
@@ -346,7 +371,7 @@ func (r *uring) submitLoop() {
 					break collect
 				}
 				r.submitOp(op, &batch)
-			case <-time.After(r.batchWait):
+			case <-batchTimer.C:
 				break collect
 			}
 		}
@@ -418,6 +443,7 @@ func (r *uring) ringSubmit(op Op, batch *[]uint32) bool {
 	r.slotsMu.Unlock()
 	r.fillSqe(idx, opCode, op.Fd, fileSlot, bufIndex, op.Buf, op.Off, uint64(slot))
 	atomic.StoreUint32(r.sqTail, tail+1)
+	r.submitOps.Add(1)
 	*batch = append(*batch, slot)
 	return true
 }
@@ -448,6 +474,7 @@ func (r *uring) kick(n int, batch []uint32) {
 	for {
 		toSubmit := n - accepted
 		headBefore := atomic.LoadUint32(r.sqHead)
+		r.submitEnters.Add(1)
 		_, err = enterFn(uintptr(r.ringFd), uint32(toSubmit), 0, false)
 		accepted += int(atomic.LoadUint32(r.sqHead) - headBefore)
 		if accepted >= n {
@@ -791,6 +818,14 @@ func (r *uring) registerSyscall(opcode int, arg any) error {
 		return errno
 	}
 	return nil
+}
+
+// SubmitStats reports how many io_uring_enter calls the submit loop has
+// issued and how many ops it has handed to the kernel. With a batch-fill
+// window a burst of N ops yields ops == N and enters < N; without it
+// (batchWait == 0) each op is its own enter, so enters == ops.
+func (r *uring) SubmitStats() (enters, ops uint64) {
+	return r.submitEnters.Load(), r.submitOps.Load()
 }
 
 func (r *uring) Close() error {
