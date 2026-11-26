@@ -18,10 +18,16 @@
 // round-trip against that OSD.
 //
 // Payload ownership: the slot carries a pointer into the shared
-// refcounted payload buffer (quorumWrite's pl.b). The enqueuing
-// goroutine (the replica worker) is blocked on s.reply until the batch
-// worker posts the result, so the payload is guaranteed alive for the
-// entire window — no extra refcount is needed.
+// refcounted payload buffer (quorumWrite's pl.b). The submitter is
+// blocked on s.reply until the batch worker posts the result, so the
+// payload is alive for the entire window — no extra refcount is needed.
+// The one exception is a submitter that stops waiting (ctx cancel,
+// volume closing): if its slot is still in intake (not yet claimed into
+// a window) it takes the slot back and the payload is never sent; if
+// the slot was already claimed into a window the submitter waits for
+// the window's result before returning. Either way, once batchWrite
+// returns nobody reads s.payload, and a write is never executed by two
+// paths at once.
 //
 // SDS_CLIENT_BATCH=0 disables the coalescing (A/B benchmark switch);
 // it never changes behaviour, only batching.
@@ -57,6 +63,18 @@ func WriteBatchStats() (dispatches, slots int64) {
 // reply recycles the slot (the submitter normally; dispatch itself
 // when the submitter walked away), so a slot is put back exactly once
 // and its channel is always empty on pool entry.
+// Slot lifecycle states. A slot is born in intake; the collector
+// claims it into a window (CAS intake→claimed) or the submitter takes
+// it back (CAS intake→abandoned) — the two CASes are mutually
+// exclusive, so a slot is dispatched with a live payload or not at
+// all, never both. An abandoned slot in intake is recycled by whoever
+// next touches it (the collector on claim, or post on close-drain).
+const (
+	slotInIntake  int32 = 0
+	slotClaimed   int32 = 1
+	slotAbandoned int32 = 2
+)
+
 type writeBatchSlot struct {
 	oid     uint64
 	inObj   uint64
@@ -65,11 +83,11 @@ type writeBatchSlot struct {
 	hole    bool   // true for WriteZeroes
 	sparse  bool   // true for WriteZeroes with hole
 	reply   chan writeBatchSlotResult
-	// abandoned is set by the submitter when it stops waiting (ctx
-	// cancel, volume closing). The dispatch then drops the write:
-	// the payload is not sent, so a late dispatch can never write
-	// into a buffer the caller has reused.
-	abandoned atomic.Bool
+	// state is the lifecycle state above (see the slotInIntake
+	// comment): the submitter abandons a slot still in intake, the
+	// collector claims one into a window, and the two transitions are
+	// CASes that cannot both win.
+	state atomic.Int32
 }
 
 type writeBatchSlotResult struct {
@@ -129,7 +147,7 @@ func (wg *writeBatchGroup) takeSlot() *writeBatchSlot {
 	s.oid, s.inObj = 0, 0
 	s.payload, s.n = nil, 0
 	s.hole, s.sparse = false, false
-	s.abandoned.Store(false)
+	s.state.Store(slotInIntake)
 	select {
 	case <-s.reply: // defensive: a posted reply nobody drained
 	default:
@@ -191,13 +209,13 @@ func (wg *writeBatchGroup) putScratch(sc *writeBatchScratch) {
 
 // post hands a slot its result. The reply value sitting in the
 // buffered channel is the ownership token: the submitter recycles the
-// slot when it takes the reply; a submitter that walked away (sets
-// abandoned before leaving) cedes it, and post steals its own reply
+// slot when it takes the reply; a submitter that walked away (abandoned
+// the slot before leaving) cedes it, and post steals its own reply
 // back and recycles. Exactly one party ever wins the receive, so the
 // slot is put exactly once and the channel is empty on pool entry.
 func (wg *writeBatchGroup) post(s *writeBatchSlot, r writeBatchSlotResult) {
 	s.reply <- r
-	if s.abandoned.Load() {
+	if s.state.Load() == slotAbandoned {
 		select {
 		case <-s.reply:
 			wg.putSlot(s)
@@ -275,7 +293,13 @@ func (v *Volume) runWriteBatchGroup(wg *writeBatchGroup) {
 		case <-wg.done:
 			// Release anyone queued so no sender parks forever; the
 			// workers see the closed work queue and exit after their
-			// current window.
+			// current window. The in-formation window is answered too:
+			// its slots are claimed (in-flight) and their submitters
+			// wait on s.reply, so a close must not leave them hanging.
+			for _, s := range win {
+				wg.post(s, writeBatchSlotResult{transport: ErrClosed})
+			}
+			wg.putWin(win)
 			for {
 				select {
 				case s := <-wg.intake:
@@ -286,6 +310,14 @@ func (v *Volume) runWriteBatchGroup(wg *writeBatchGroup) {
 				}
 			}
 		case s := <-wg.intake:
+			// Claim the slot into the window. A submitter that stopped
+			// waiting (ctx cancel, close) may have abandoned it while
+			// it sat in intake: the CAS loses to that abandon, the slot
+			// is recycled, and its payload is never dispatched.
+			if !s.state.CompareAndSwap(slotInIntake, slotClaimed) {
+				wg.putSlot(s)
+				continue
+			}
 			isolated := time.Since(lastArrival) > batchWindowDelay
 			lastArrival = time.Now()
 			win = append(win, s)
@@ -472,6 +504,11 @@ func (v *Volume) batchWrite(ctx context.Context, ref placement.Ref, oid, inObj u
 	if !batchEnabled {
 		return 0, nil, false
 	}
+	// The write batcher ships behind its own flag (Cluster.SetWriteBatch,
+	// default off) — independent of the read batcher's SDS_CLIENT_BATCH.
+	if !v.cluster.writeBatchEnabled.Load() {
+		return 0, nil, false
+	}
 	if v.batchDisabled.Load() {
 		return 0, nil, false
 	}
@@ -492,38 +529,54 @@ func (v *Volume) batchWrite(ctx context.Context, ref placement.Ref, oid, inObj u
 		wg.putSlot(s)
 		return 0, ctx.Err(), true
 	}
+	var r writeBatchSlotResult
 	select {
-	case r := <-s.reply:
-		// The reply was ours, so the slot is: recycling here is the
-		// normal (non-abandoned) path and pairs with post's rule.
-		wg.putSlot(s)
-		if r.transport != nil {
-			// A peer without negotiated batch support: stop batching
-			// for this volume (the pool may hand out more such
-			// connections) and let the caller fall back so THIS write
-			// still succeeds via the single-op path.
-			if r.transport == sdsnet.ErrBatchNotSupported {
-				v.batchDisabled.Store(true)
-				return 0, nil, false
-			}
-			return 0, r.transport, true
-		}
-		if r.status != sdsnet.StatusOK {
-			op := sdsnet.OpWrite
-			if hole {
-				op = sdsnet.OpWriteZeroes
-			}
-			return r.status, &sdsnet.Error{Op: op, Status: r.status}, true
-		}
-		return sdsnet.StatusOK, nil, true
+	case r = <-s.reply:
+		// The reply was ours, so the slot is: recycling below pairs
+		// with post's rule.
 	case <-wg.done:
-		// Closing (or cancelling) mid-flight: abandon the slot. Its
-		// reply is a buffered channel, so the reply write cannot
-		// block, and abandoned transfers recycling ownership to post.
-		s.abandoned.Store(true)
-		return 0, nil, false
+		// Closing mid-flight. If the slot is still in intake, mark it
+		// abandoned and fall back to the single-op path. Do NOT putSlot
+		// here: the slot is still in the intake channel, and the
+		// collector (done-branch drain) will read it, see the abandon
+		// (its claim CAS loses), and recycle it — a putSlot here would
+		// recycle the same slot twice. If the slot was already claimed
+		// into a window, wait for the window's result: the close path
+		// posts ErrClosed to in-flight windows, so the reply is
+		// guaranteed and bounded by writeBatchTimeout.
+		if s.state.CompareAndSwap(slotInIntake, slotAbandoned) {
+			return 0, nil, false
+		}
+		r = <-s.reply
 	case <-ctx.Done():
-		s.abandoned.Store(true)
-		return 0, ctx.Err(), true
+		// Same as the close case: an abandoned slot in intake is
+		// recycled by the collector (its claim CAS loses to our
+		// abandon), so we must not putSlot here.
+		if s.state.CompareAndSwap(slotInIntake, slotAbandoned) {
+			return 0, ctx.Err(), true
+		}
+		r = <-s.reply
 	}
+	// The reply was ours, so the slot is: recycling here pairs with
+	// post's rule.
+	wg.putSlot(s)
+	if r.transport != nil {
+		// A peer without negotiated batch support: stop batching
+		// for this volume (the pool may hand out more such
+		// connections) and let the caller fall back so THIS write
+		// still succeeds via the single-op path.
+		if r.transport == sdsnet.ErrBatchNotSupported {
+			v.batchDisabled.Store(true)
+			return 0, nil, false
+		}
+		return 0, r.transport, true
+	}
+	if r.status != sdsnet.StatusOK {
+		op := sdsnet.OpWrite
+		if hole {
+			op = sdsnet.OpWriteZeroes
+		}
+		return r.status, &sdsnet.Error{Op: op, Status: r.status}, true
+	}
+	return sdsnet.StatusOK, nil, true
 }

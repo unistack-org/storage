@@ -174,6 +174,15 @@ type Cluster struct {
 	// handle (the guest's durability contract must not move mid-life).
 	wbMaxBytes int64
 	wbEvery    time.Duration
+
+	// writeBatchEnabled (SetWriteBatch) gates the write micro-batcher.
+	writeBatchEnabled atomic.Bool
+}
+
+// SetWriteBatch turns the write micro-batcher on or off for this
+// cluster (default off).
+func (c *Cluster) SetWriteBatch(on bool) {
+	c.writeBatchEnabled.Store(on)
 }
 
 // SetWriteback enables the client-side writeback cache for volumes

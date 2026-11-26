@@ -179,6 +179,7 @@ func main() {
 	storeMode := flag.Bool("store", false, "treat export paths as object-store directories (phase-1 data path) instead of sparse files")
 	direct := flag.Bool("direct", false, "request O_DIRECT (Linux) on object files: with -store for export backends, and for hosted -data-dir OSDs in a cluster (data I/O goes through the store's alignment-safe direct path; with -async-ring, 512-aligned transfers additionally go through the ring zero-copy, unaligned ones through the split path)")
 	localDirectCall := flag.Bool("local-direct-call", true, "with -meta-dir: for OSDs hosted in this process, call the OSD request path directly in-process instead of over the in-process socketpair (same admission, QoS, epoch fencing, dispatch and metrics as the wire path, but no socket, no framing and no serving goroutine); the socketpair transport is still used for OSDs reached over the network; -local-direct-call=false restores the socketpair path")
+	clientWriteBatch := flag.Bool("client-write-batch", false, "with -meta-dir: enable the client-side write micro-batcher (coalesces concurrent 4K chunk writes to the same OSD into one batch round-trip); default off — the batcher is a new behaviour and ships behind this flag")
 	prealloc := flag.Bool("preallocate", false, "with -store: fallocate each new object to full size")
 	asyncRing := flag.Int("async-ring", 0, "with -store: route object reads/writes through the async I/O ring (io_uring on Linux, worker-pool fallback elsewhere); value = ring depth, e.g. 128; 0 = plain pread/pwrite")
 	ringPinCPU := flag.String("ring-pin-cpu", "", "with -async-ring: pin the ring's worker threads to this CPU set (Linux cpulist syntax, e.g. \"2\" or \"2-3\"); empty = scheduler default")
@@ -642,38 +643,39 @@ func main() {
 		// the same data over a dedicated cluster client, so a reload
 		// never disturbs the handle the admin API and the exports use.
 		cp := clusterParams{
-			store:           ms,
-			metaDir:         clusterPath,
-			osds:            osdSpecs,
-			osdDevice:       osdDevice,
-			crushmap:        *crushPath,
-			epoch:           uint32(*epoch),
-			pgNum:           *pgNum,
-			replicas:        *replicas,
-			minSize:         *minSize,
-			rule:            *rule,
-			creates:         creates,
-			qosClasses:      qosClasses,
-			osdQoS:          *osdQoS,
-			direct:          *direct,
-			localDirectCall: *localDirectCall,
-			commit:          commitMode,
-			fsyncBatch:      *fsyncBatch,
-			intentLog:       *intentLog,
-			atomicWrites:    *atomicWrites,
-			atomicSize:      *atomicSize,
-			asyncRing:       *asyncRing,
-			ringPinCPUs:     *ringPinCPU,
-			ringBatchWait:   *ringBatchWait,
-			ringArena:       *ringArenaSlots,
-			ringArenaSz:     *ringArenaSlot,
-			ringHugepages:   *ringHugePages,
-			reusePort:       *reusePort,
-			tlsDataSrv:      tlsDataServer,
-			tlsDataCli:      tlsDataClient,
-			disks:           disks,
-			metrics:         mreg,
-			logger:          logger,
+			store:            ms,
+			metaDir:          clusterPath,
+			osds:             osdSpecs,
+			osdDevice:        osdDevice,
+			crushmap:         *crushPath,
+			epoch:            uint32(*epoch),
+			pgNum:            *pgNum,
+			replicas:         *replicas,
+			minSize:          *minSize,
+			rule:             *rule,
+			creates:          creates,
+			qosClasses:       qosClasses,
+			osdQoS:           *osdQoS,
+			direct:           *direct,
+			localDirectCall:  *localDirectCall,
+			clientWriteBatch: *clientWriteBatch,
+			commit:           commitMode,
+			fsyncBatch:       *fsyncBatch,
+			intentLog:        *intentLog,
+			atomicWrites:     *atomicWrites,
+			atomicSize:       *atomicSize,
+			asyncRing:        *asyncRing,
+			ringPinCPUs:      *ringPinCPU,
+			ringBatchWait:    *ringBatchWait,
+			ringArena:        *ringArenaSlots,
+			ringArenaSz:      *ringArenaSlot,
+			ringHugepages:    *ringHugePages,
+			reusePort:        *reusePort,
+			tlsDataSrv:       tlsDataServer,
+			tlsDataCli:       tlsDataClient,
+			disks:            disks,
+			metrics:          mreg,
+			logger:           logger,
 		}
 		var reloadCl *client.Cluster
 		if !witness {
@@ -681,6 +683,7 @@ func main() {
 			if tlsDataClient != nil {
 				reloadCl.SetTLS(tlsDataClient)
 			}
+			reloadCl.SetWriteBatch(*clientWriteBatch)
 			defer reloadCl.Close()
 			reloadSt.enableCluster(specFromParams(cp), reloadCl, ms)
 		}
@@ -734,6 +737,7 @@ func main() {
 			// The hub's exports, import/export jobs and runtime NBD
 			// exports all attach through the admin's cluster client.
 			admin.cluster().SetWriteback(int64(*writebackMB)<<20, time.Duration(*writebackMS)*time.Millisecond)
+			admin.cluster().SetWriteBatch(*clientWriteBatch)
 			hub.setCluster(admin.cluster())
 			hub.setMetrics(mreg)
 			// Recovery runs started over the admin API feed the metrics
@@ -785,6 +789,7 @@ func main() {
 		bootCl := client.NewCluster(ms)
 		bootCl.SetPoolLimit(256)
 		bootCl.SetWriteback(int64(*writebackMB)<<20, time.Duration(*writebackMS)*time.Millisecond)
+		bootCl.SetWriteBatch(*clientWriteBatch)
 		if tlsDataClient != nil {
 			bootCl.SetTLS(tlsDataClient)
 		}
@@ -1046,35 +1051,36 @@ type clusterParams struct {
 	// osdDevice maps an OSD id to the stable device identity of its
 	// data dir, resolved (and swap-checked) at boot. Registered in
 	// meta.OSDInfo.Device so the cluster sees where each OSD lives.
-	osdDevice       map[int32]string
-	crushmap        string
-	epoch           uint32
-	pgNum           int
-	replicas        int
-	minSize         int
-	rule            string
-	creates         []string
-	qosClasses      []string         // -qos-class name=rates registrations
-	osdQoS          string           // per-OSD aggregate rates spec ("" = none)
-	direct          bool             // O_DIRECT on hosted-OSD object files
-	localDirectCall bool             // in-process OSDs: call the request path directly (no socketpair)
-	commit          store.CommitMode // OSD commit mode
-	fsyncBatch      time.Duration    // OSD fsync coalescing window
-	intentLog       bool             // write intent log (ideas §2.1)
-	atomicWrites    bool             // RWF_ATOMIC writes (ideas §2.2)
-	atomicSize      int64            // cap of one atomic write (bytes)
-	asyncRing       int              // io_uring depth for hosted OSDs
-	ringPinCPUs     string           // OSD ring worker pinning
-	ringBatchWait   time.Duration    // OSD ring submit batch-fill wait
-	ringArena       int              // OSD registered-buffer arena slots
-	ringArenaSz     int              // arena slot bytes
-	ringHugepages   bool             // arena on huge pages
-	reusePort       int              // SO_REUSEPORT listeners per data plane
-	tlsDataSrv      *tls.Config      // OSD data plane server side (-tls-planes data; nil = plain)
-	tlsDataCli      *tls.Config      // client side for cluster pools (nil = plain)
-	disks           *diskRegistry    // hosted OSDs publish disk stats here (admin status)
-	metrics         *clusterMetrics  // prometheus registry (nil = metrics disabled)
-	logger          *log.Logger
+	osdDevice        map[int32]string
+	crushmap         string
+	epoch            uint32
+	pgNum            int
+	replicas         int
+	minSize          int
+	rule             string
+	creates          []string
+	qosClasses       []string         // -qos-class name=rates registrations
+	osdQoS           string           // per-OSD aggregate rates spec ("" = none)
+	direct           bool             // O_DIRECT on hosted-OSD object files
+	localDirectCall  bool             // in-process OSDs: call the request path directly (no socketpair)
+	clientWriteBatch bool             // client-side write micro-batcher (new behaviour, default off)
+	commit           store.CommitMode // OSD commit mode
+	fsyncBatch       time.Duration    // OSD fsync coalescing window
+	intentLog        bool             // write intent log (ideas §2.1)
+	atomicWrites     bool             // RWF_ATOMIC writes (ideas §2.2)
+	atomicSize       int64            // cap of one atomic write (bytes)
+	asyncRing        int              // io_uring depth for hosted OSDs
+	ringPinCPUs      string           // OSD ring worker pinning
+	ringBatchWait    time.Duration    // OSD ring submit batch-fill wait
+	ringArena        int              // OSD registered-buffer arena slots
+	ringArenaSz      int              // arena slot bytes
+	ringHugepages    bool             // arena on huge pages
+	reusePort        int              // SO_REUSEPORT listeners per data plane
+	tlsDataSrv       *tls.Config      // OSD data plane server side (-tls-planes data; nil = plain)
+	tlsDataCli       *tls.Config      // client side for cluster pools (nil = plain)
+	disks            *diskRegistry    // hosted OSDs publish disk stats here (admin status)
+	metrics          *clusterMetrics  // prometheus registry (nil = metrics disabled)
+	logger           *log.Logger
 }
 
 // clusterBoot brings up a single-process (or multi-process, shared
@@ -1106,6 +1112,9 @@ func clusterBoot(ctx context.Context, p clusterParams, local *localDirect) error
 	// connections, so the default 64-per-OSD pool cap would queue ops
 	// inside the pool. Raise it; each connection is 256KB of bufio.
 	cl.SetPoolLimit(256)
+	// -client-write-batch: enable the client-side write micro-batcher on
+	// the data-serving cluster (new behaviour, default off).
+	cl.SetWriteBatch(p.clientWriteBatch)
 	if p.tlsDataCli != nil {
 		cl.SetTLS(p.tlsDataCli)
 	}
