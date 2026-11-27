@@ -385,6 +385,64 @@ func TestDirectReadZeroAlloc(t *testing.T) {
 	}
 }
 
+// BenchmarkDirectReadParallel measures the in-process read hot path under
+// parallelism (b.RunParallel), 4K reads. It is the local proxy for the
+// stand's randread 4K QD128: it isolates the server-side direct dispatch
+// cost (the part 12a changed — the enter/leave in-flight accounting) from
+// the network, so a regression in that accounting shows up here as a
+// throughput drop. The mem backend is constant across runs, so the delta
+// between the mutex+Cond and the atomic versions is the signal.
+func BenchmarkDirectReadParallel(b *testing.B) {
+	be := newMemBackend(1 << 20)
+	s := &Server{Backend: be}
+	var serveErr atomic.Pointer[error]
+	go func() {
+		if err := s.Serve("127.0.0.1:0"); err != nil {
+			e := err
+			serveErr.Store(&e)
+		}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for s.Addr() == "" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if s.Addr() == "" {
+		b.Fatal("server did not start")
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	d, err := s.Direct("vol0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	pp := NewPool("", "vol0")
+	pp.Direct = d
+	defer pp.Close()
+
+	// Warm the backend cell so the measured reads only copy into it.
+	payload := make([]byte, 4096)
+	if err := pp.Write(ctx, 1, 0, payload, false); err != nil {
+		b.Fatalf("warm write: %v", err)
+	}
+	out := make([]byte, 4096)
+	for i := 0; i < 3; i++ {
+		if _, err := pp.Read(ctx, 1, 0, out); err != nil {
+			b.Fatalf("warm read: %v", err)
+		}
+	}
+
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		out := make([]byte, 4096)
+		for pb.Next() {
+			if _, err := pp.Read(ctx, 1, 0, out); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 // blockingWriteBackend blocks WriteAt until release is closed, so a test can
 // hold a direct call in flight and observe whether Shutdown/Close wait for it.
 type blockingWriteBackend struct {

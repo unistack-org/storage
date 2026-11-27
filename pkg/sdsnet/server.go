@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -109,13 +110,13 @@ type Server struct {
 	// too, and Shutdown/Close wait for the in-flight ones to finish.
 	draining atomic.Bool
 
-	// directMu guards directInflight and directCond: the count of
-	// in-flight in-process (Direct.Do) calls. Shutdown/Close wait for it
-	// to reach zero so a direct call never runs on a store the caller is
-	// about to close.
-	directMu       sync.Mutex
-	directInflight int
-	directCond     *sync.Cond
+	// directInflight counts in-flight in-process (Direct.Do) calls.
+	// Shutdown/Close wait for it to reach zero so a direct call never
+	// runs on a store the caller is about to close. The hot path
+	// (directEnter/directLeave) is lock-free: a plain atomic counter, no
+	// mutex or sync.Cond. The stop path (directWaitAll) polls it, which
+	// is fine because it only runs during shutdown.
+	directInflight atomic.Int64
 
 	mu        sync.Mutex
 	listeners []net.Listener
@@ -300,43 +301,29 @@ func (s *Server) Addr() string {
 	return s.listeners[0].Addr().String()
 }
 
-// directCondLocked returns the cond used to wait for in-flight in-process
-// calls to drain, creating it on first use. Callers must hold s.directMu.
-func (s *Server) directCondLocked() *sync.Cond {
-	if s.directCond == nil {
-		s.directCond = sync.NewCond(&s.directMu)
-	}
-	return s.directCond
-}
-
 // directEnter registers an in-process call as in-flight. Do calls it before
 // its draining check, so Shutdown/Close (which set draining and then wait
 // for the count to reach zero) always observe a call that is about to run.
+// Lock-free: a single atomic increment, no mutex.
 func (s *Server) directEnter() {
-	s.directMu.Lock()
-	s.directInflight++
-	s.directMu.Unlock()
+	s.directInflight.Add(1)
 }
 
-// directLeave unregisters an in-process call; the last one to leave wakes
-// any Shutdown/Close blocked in directWaitAll.
+// directLeave unregisters an in-process call. Lock-free: a single atomic
+// decrement, no mutex.
 func (s *Server) directLeave() {
-	s.directMu.Lock()
-	s.directInflight--
-	if s.directInflight == 0 {
-		s.directCondLocked().Broadcast()
-	}
-	s.directMu.Unlock()
+	s.directInflight.Add(-1)
 }
 
 // directWaitAll blocks until every in-flight in-process call has finished.
 // Close calls it unconditionally; Shutdown calls it from the goroutine that
-// signals done, so its ctx can still force an early return.
+// signals done, so its ctx can still force an early return. It polls the
+// atomic counter: this only runs during shutdown (a cold path), so the
+// polling cost is irrelevant, and it avoids any mutex or channel on the
+// hot path.
 func (s *Server) directWaitAll() {
-	s.directMu.Lock()
-	defer s.directMu.Unlock()
-	for s.directInflight > 0 {
-		s.directCondLocked().Wait()
+	for s.directInflight.Load() > 0 {
+		runtime.Gosched()
 	}
 }
 
