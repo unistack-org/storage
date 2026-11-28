@@ -481,6 +481,97 @@ func TestVolumeBatchWriteCloseUnblocks(t *testing.T) {
 	}
 }
 
+// TestVolumeBatchWriteCloseUnsentWindow verifies that closing a volume with a
+// filled-but-unsent write window completes all in-flight writes successfully
+// via the single-op fallback, without marking the (healthy) OSDs as failed.
+// Before the fix, the collector posted a transport error (ErrClosed) to the
+// claimed-but-unsent slots, which made batchWrite report the write as handled
+// with an error, so the caller saw a failure instead of a successful single-op.
+//
+// The test uses a SINGLE-replica volume: with multiple replicas a single
+// replica's unsent-window failure is masked by quorum (the other replicas
+// still ack, so WriteAt succeeds and the failure is invisible), and a later
+// noteSuccess clears the failure clock. With one replica the unsent write is
+// the only write, so its failure (pre-fix) is not masked and WriteAt returns
+// an error — making the test red. Post-fix the unsent slot falls back to the
+// single-op path and succeeds, so the test is green.
+//
+// The test widens batchWindowDelay so the window is still in-formation (not
+// yet dispatched) at close time, guaranteeing the unsent path is exercised.
+func TestVolumeBatchWriteCloseUnsentWindow(t *testing.T) {
+	batchEnabled = true
+	c := newCluster(t, 1)
+	c.cl.SetWriteBatch(true)
+	c.publishMap(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	const size = 1 << 30
+	if _, err := c.cl.CreateVolume(ctx, "vm0", size, 0, 1, 0, 64, "data"); err != nil {
+		t.Fatalf("CreateVolume: %v", err)
+	}
+	v, err := c.cl.OpenVolume(ctx, "vm0")
+	if err != nil {
+		t.Fatalf("OpenVolume: %v", err)
+	}
+
+	// Widen the coalescing window so it is still in-formation (not yet
+	// dispatched) when Close fires. Restore the production value after.
+	oldDelay := batchWindowDelay
+	batchWindowDelay = 100 * time.Millisecond
+	defer func() { batchWindowDelay = oldDelay }()
+
+	// A handful of writers in a tight loop so a per-formation window is
+	// non-empty when Close happens. Each writer owns a distinct range of
+	// 4K chunks. The total write count (writers*chunks) must stay below
+	// batchWindow (64): a full window is dispatched immediately, which
+	// would leave the in-formation window empty at Close time and skip
+	// the unsent path entirely. With <64 writes and the widened 100ms
+	// delay, the window is still in-formation when Close fires at 20ms.
+	// A write that is in flight at Close must complete successfully via
+	// the single-op fallback (not fail with a transport error), so the
+	// failed counter must stay 0.
+	const writers = 8
+	const chunks = 4
+	const chunk = 4096
+	var wg sync.WaitGroup
+	var failed atomic.Int64
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < chunks; i++ {
+				off := uint64(w*chunks+i) * chunk
+				p := make([]byte, chunk)
+				fill(p, byte(w), w)
+				if _, err := v.WriteAt(ctx, p, off); err != nil {
+					failed.Add(1)
+					return
+				}
+			}
+		}(w)
+	}
+
+	// Let the writers build up in-formation windows, then close the volume.
+	time.Sleep(20 * time.Millisecond)
+	if err := v.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	wg.Wait()
+
+	if n := failed.Load(); n > 0 {
+		t.Fatalf("%d writes failed on close; expected all to succeed via single-op", n)
+	}
+
+	// The healthy OSDs must not have been marked as failed by the close.
+	c.cl.failMu.Lock()
+	failedOSDs := len(c.cl.failures)
+	c.cl.failMu.Unlock()
+	if failedOSDs != 0 {
+		t.Fatalf("%d OSDs marked failed after close; expected 0", failedOSDs)
+	}
+}
+
 // TestVolumeBatchWriteStuckReplicaFailsOver: a batched write window
 // against a replica that never answers must fail over to the next
 // replica after writeBatchTimeout, not hold every slot of the window

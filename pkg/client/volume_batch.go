@@ -47,9 +47,6 @@ const (
 	// batchIntakeCap bounds one collector's intake queue; senders block
 	// when it is full, which is strictly better than unbounded queueing.
 	batchIntakeCap = 512
-	// batchWindowDelay caps the coalescing latency: an isolated read
-	// pays at most this; under sustained load the window fills first.
-	batchWindowDelay = 15 * time.Microsecond
 	// batchWorkers is the number of persistent dispatch workers per
 	// (volume, OSD) group. Each worker holds one batch round-trip at a
 	// time, so the pipeline depth equals this number: while one window
@@ -58,6 +55,12 @@ const (
 	// saturate its read bandwidth.
 	batchWorkers = 8
 )
+
+// batchWindowDelay caps the coalescing latency: an isolated read pays
+// at most this; under sustained load the window fills first. It is a
+// var (not a const) so tests can widen the window to hold a window
+// in-formation across a Close.
+var batchWindowDelay = 15 * time.Microsecond
 
 // batchEnabled gates the micro-batcher.
 var batchEnabled = os.Getenv("SDS_CLIENT_BATCH") != "0"

@@ -96,6 +96,11 @@ type writeBatchSlotResult struct {
 	// treats it exactly like a Conn.Write transport error (noteFailure
 	// + next replica), which is why it is reported, not hidden.
 	transport error
+	// unsent is set when the slot was never dispatched to the socket
+	// (e.g. the volume closed while the window was still in-formation).
+	// The caller falls back to the single-op path instead of treating
+	// it as a transport failure.
+	unsent bool
 }
 
 // writeBatchGroup collects writes for one OSD of one volume.
@@ -296,14 +301,17 @@ func (v *Volume) runWriteBatchGroup(wg *writeBatchGroup) {
 			// current window. The in-formation window is answered too:
 			// its slots are claimed (in-flight) and their submitters
 			// wait on s.reply, so a close must not leave them hanging.
+			// The window was never dispatched, so the slots are marked
+			// unsent: the caller falls back to the single-op path
+			// instead of treating the close as a transport failure.
 			for _, s := range win {
-				wg.post(s, writeBatchSlotResult{transport: ErrClosed})
+				wg.post(s, writeBatchSlotResult{unsent: true})
 			}
 			wg.putWin(win)
 			for {
 				select {
 				case s := <-wg.intake:
-					wg.post(s, writeBatchSlotResult{transport: ErrClosed})
+					wg.post(s, writeBatchSlotResult{unsent: true})
 				default:
 					close(wg.work)
 					return
@@ -381,8 +389,10 @@ func (v *Volume) publishWrite(wg *writeBatchGroup, win []*writeBatchSlot) []*wri
 	select {
 	case wg.work <- win:
 	case <-wg.done:
+		// The window never reached the socket: mark the slots unsent
+		// so the caller falls back to the single-op path.
 		for _, s := range win {
-			wg.post(s, writeBatchSlotResult{transport: ErrClosed})
+			wg.post(s, writeBatchSlotResult{unsent: true})
 		}
 		wg.putWin(win)
 	}
@@ -560,6 +570,12 @@ func (v *Volume) batchWrite(ctx context.Context, ref placement.Ref, oid, inObj u
 	// The reply was ours, so the slot is: recycling here pairs with
 	// post's rule.
 	wg.putSlot(s)
+	if r.unsent {
+		// The slot was never dispatched to the socket (volume closed
+		// while the window was still in-formation). Fall back to the
+		// single-op path: the caller writes via pp.Write/WriteZeroes.
+		return 0, nil, false
+	}
 	if r.transport != nil {
 		// A peer without negotiated batch support: stop batching
 		// for this volume (the pool may hand out more such
