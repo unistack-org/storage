@@ -24,6 +24,12 @@ NBDUNIX_SOCK=/run/unistord/nbd.sock
 
 up() {
   local mode=$1
+  # /dev/nbd0 must be free before the daemon starts: a device left attached
+  # by an earlier run means fio would not measure the path this mode names.
+  if [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ]; then
+    log "ours: /dev/nbd0 is already attached before up ($mode) — detach it first"
+    return 1
+  fi
   slice_setup $SLICE
   local -a unixflag
   if [ "$NBDUNIX" = 1 ]; then
@@ -53,6 +59,19 @@ up() {
     -listen 127.0.0.1:10809 -pprof 127.0.0.1:6061 -http 127.0.0.1:8443 -vduse vol0=sds-vol2 "${unixflag[@]}" "${netlinkflag[@]}" $EXTRA
   for i in $(seq 1 60); do curl -s --max-time 1 -o /dev/null http://127.0.0.1:6061/debug/pprof/ && break; sleep 1; done
   check_affinity bench-ours-d | tee $RES/ours-affinity-$mode.txt
+  # A saved nbd-netlink export is replayed by the daemon at start and
+  # attaches /dev/nbd0 over netlink on its own. In any mode but netlink
+  # that silently changes the measured path (10-bench-anomalies.md,
+  # anomaly 3), so refuse to run.
+  if [ "$mode" != netlink ]; then
+    $CTL -meta-dir $META export ls > $RES/ours-exports-$mode.txt 2>&1 \
+      || { log "ours: export ls failed: $(head -c 300 $RES/ours-exports-$mode.txt)"; return 1; }
+    if grep -q '^nbd-netlink:' $RES/ours-exports-$mode.txt \
+        || [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ]; then
+      log "ours: saved nbd-netlink export replayed (see $RES/ours-exports-$mode.txt) — remove it: $CTL -meta-dir $META export rm -type nbd-netlink <name>"
+      return 1
+    fi
+  fi
   if [ "$mode" = vduse ]; then
     sudo -n vdpa dev add name sds-vol2 mgmtdev vduse
     for i in $(seq 1 30); do [ -b /dev/vda ] && break; sleep 1; done
@@ -77,7 +96,12 @@ up() {
       target="127.0.0.1 10809"
       log "ours: nbd-client tcp conns=$NBDCONNS"
     fi
-    sudo -n nbd-client $target /dev/nbd0 -N vol0 $conns 2>&1 | tail -2
+    # shellcheck disable=SC2086
+    if ! sudo -n nbd-client $target /dev/nbd0 -N vol0 $conns > $RES/ours-nbd-client.txt 2>&1; then
+      log "ours: nbd-client failed: $(tail -2 $RES/ours-nbd-client.txt)"
+      return 1
+    fi
+    tail -2 $RES/ours-nbd-client.txt
     for i in $(seq 1 20); do [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] && break; sleep 1; done
     [ "$(cat /sys/block/nbd0/size 2>/dev/null || echo 0)" -gt 0 ] || { log "ours: /dev/nbd0 not up"; return 1; }
   fi
