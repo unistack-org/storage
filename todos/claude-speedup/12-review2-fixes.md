@@ -169,12 +169,23 @@ volume_write_batch_test.go:83: windows too shallow: 3072 slots over 1758 dispatc
 изолированном железе, либо `runtime.GOMAXPROCS`-устойчивым профилем
 нагрузки. Не в объёме 12c.
 
-## Не проверено во втором ревью
+## Проверено (закрыто 2026-11-27)
 
-- `TestProviderWatch` (`pkg/tlsconf`) — исполнитель считает flaky; не
-  перепроверялось.
-- `TestHugeBalance` (`pkg/placement`) без `-short` — не запускался.
-- Новые тесты 07/08/09 «падали до правки» только тем, что не
-  компилировались. `TestVolumeBatchWriteCloseIntegrity` на старой логике
-  владения payload не запускался: разово проверь, что он ловит гонку
-  (вернуть старую ветку `abandoned` локально, не коммитить).
+- `TestProviderWatch` (`pkg/tlsconf`) — исполнитель считал flaky.
+  Проверено: `-race -count=50` — `ok`, тест реально выполняется
+  (`-count=1 -v`: subtest `handshake replaces connection with the new
+  cert pool` — `--- PASS`). **Не flaky**, претензия снята.
+- `TestHugeBalance` (`pkg/placement`) без `-short` — **не flaky, проходит**.
+  Замер на 8-CPU боксе: без `-race` — `ok 108s` (pg64k 8.4s, pg256k 28.4s,
+  pg1024k 107.8s); с `-race` — `ok 1371s` (22м51с). То есть тест просто
+  не влезает в дефолтный `go test` timeout (10м) ни в каком режиме:
+  запускать осознанно с `-timeout 1h` (при 900s он гарантированно
+  «падает» по таймауту — это ошибка запуска, не кода), не в общем
+  `go test ./...`. В `-short` скипается — штатный режим CI.
+- `TestVolumeBatchWriteCloseIntegrity` на СТАРОЙ логике владения
+  payload (worktree на `f86f3cd2da01^`, ветка `abandoned atomic.Bool`):
+  тест ловит баг — `-race -count=25` → `FAIL: off=3448832 (writer 52
+  chunk 10): foreign data after close; byte 0 = 33, want 52` (чужой
+  переиспользованный буфер ушёл на реплику). На HEAD те же
+  `-race -count=25` — `ok`. Тест действительно закрывает баг 08.
+  Разовая локальная проверка, не коммитится.
