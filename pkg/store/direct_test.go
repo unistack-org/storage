@@ -16,11 +16,11 @@ import (
 // head+middle+tail must cover the whole request exactly.
 func TestSplitDirect(t *testing.T) {
 	cases := []struct {
-		name      string
-		off, len  int64
-		wantHead  int64
-		wantMid   int64
-		wantTail  int64
+		name     string
+		off, len int64
+		wantHead int64
+		wantMid  int64
+		wantTail int64
 	}{
 		{"empty", 513, 0, 0, 0, 0},
 		{"aligned all", 0, 4096, 0, 4096, 0},
@@ -101,10 +101,10 @@ func TestDirectRMWRoundTrip(t *testing.T) {
 		off  int64
 		data []byte
 	}{
-		{500, bytes.Repeat([]byte{0xAB}, 32)},            // straddles a block boundary
-		{1, bytes.Repeat([]byte{0xCD}, 1000)},            // head-only, then middle, then tail
-		{4096 - 3, bytes.Repeat([]byte{0x15}, 7)},        // straddles exactly at 4096
-		{size - 500, bytes.Repeat([]byte{0x7F}, 500)},    // tail at EOF
+		{500, bytes.Repeat([]byte{0xAB}, 32)},         // straddles a block boundary
+		{1, bytes.Repeat([]byte{0xCD}, 1000)},         // head-only, then middle, then tail
+		{4096 - 3, bytes.Repeat([]byte{0x15}, 7)},     // straddles exactly at 4096
+		{size - 500, bytes.Repeat([]byte{0x7F}, 500)}, // tail at EOF
 	}
 	expected := want // keep mutating the expected image
 	for _, fr := range frags {

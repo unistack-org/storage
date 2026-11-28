@@ -947,14 +947,14 @@ func osdCmd(ctx context.Context, cl *client.Cluster, ms meta.Store, args []strin
 // osdDrain runs the full "take an OSD out of service" procedure in one
 // command (the Vitastor drain procedure as a tool):
 //
-//	osd drain <id> [-rm] [-iops N] [-bps S] [-timeout D] [-dry-run]
+//		osd drain <id> [-rm] [-iops N] [-bps S] [-timeout D] [-dry-run]
 //
-//  1. weight 0 (the OSD leaves placement; its replicas become
-//     recoverable elsewhere),
-//  2. one rebalance pass (the freed weight is spread over the rest,
-//     so the drained OSD's data is pulled off it),
-//  3. recovery until the scan is healthy (or -timeout),
-//  4. with -rm: delete the registry record (only when healthy).
+//	 1. weight 0 (the OSD leaves placement; its replicas become
+//	    recoverable elsewhere),
+//	 2. one rebalance pass (the freed weight is spread over the rest,
+//	    so the drained OSD's data is pulled off it),
+//	 3. recovery until the scan is healthy (or -timeout),
+//	 4. with -rm: delete the registry record (only when healthy).
 //
 // -dry-run does step 1 for real (it is the point of the command) but
 // only prints the rebalance plan and the recovery plan instead of
