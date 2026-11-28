@@ -108,12 +108,33 @@ vs 2228/2498/2492) — таблица 05 посчитана по `iops_mean`.
    `RingBatchWait` в `pkg/store`/`pkg/osd`, ветку в `submitLoop`,
    `NewPinnedWithBatchWait`, тесты окна). Счётчики `SubmitStats` оставить.
    Без команды пользователя не удалять.
+   — **сделано 2026-11-28** по решению пользователя, см. раздел
+   «Флаг удалён» ниже.
 2. Исправить вывод в `05-iouring-submit.md` и
    `results/2026-11-24-05/README.md`: пометка «цифры недействительны,
    см. `results/2026-11-26-recheck05/`». Старые файлы не удалять.
    — **сделано** (пометки в обоих файлах).
 3. Вывести `SubmitStats` наружу (метрика или строка в `/debug`), чтобы
    на стенде видеть операций на один `io_uring_enter` без профиля.
+
+### Флаг удалён (2026-11-28)
+
+По решению пользователя `-ring-batch-wait` удалён целиком: флаг в
+`cmd/unistord`, поле `RingBatchWait` в `pkg/store` и `pkg/osd`, таймер и
+ветка окна в `submitLoop`, `NewPinnedWithBatchWait` (linux и fallback),
+файл `pkg/iouring/batchwait_linux_test.go`. `submitLoop` при пустом канале
+сразу делает `kick` — это прежний путь с окном 0. `pkg/store` создаёт
+кольцо через `iouring.NewPinned`.
+
+`SubmitStats` оставлен. Его единственный тест зависел от окна, вместо
+него — `TestSubmitStats` (`pkg/iouring/submitstats_linux_test.go`):
+`ops == N`, `enters >= 1`. Верхняя граница `enters` не проверяется: `kick`
+считает и повторные вызовы.
+
+`results/2026-11-26-recheck05/recheck05.sh` и скрипты 2026-11-24 передают
+удалённый флаг — воспроизводимы только на коммитах до удаления.
+
+Пункт 3 (вывести `SubmitStats` наружу) остаётся открытым.
 
 ### Что можно улучшить (гипотезы по профилю randread QD128, по одной, за флагом)
 

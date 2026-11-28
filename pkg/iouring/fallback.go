@@ -6,7 +6,6 @@ import (
 	"os"
 	"runtime"
 	"sync"
-	"time"
 )
 
 // New returns the portable fallback ring: a fixed worker pool running
@@ -18,13 +17,6 @@ func New(entries int) (Ring, error) { return newPinned(entries, nil) }
 // pin() runs on each worker's OS thread before any work (affinity is
 // a no-op off Linux, so the hook exists for API parity).
 func NewPinned(entries int, pin func()) (Ring, error) {
-	return newPinned(entries, pin)
-}
-
-// NewPinnedWithBatchWait is the fallback variant of the Linux
-// NewPinnedWithBatchWait. The fallback has no submit loop to batch, so
-// batchWait is accepted for API parity and ignored.
-func NewPinnedWithBatchWait(entries int, pin func(), batchWait time.Duration) (Ring, error) {
 	return newPinned(entries, pin)
 }
 
@@ -161,7 +153,7 @@ func (r *fallbackRing) SubmitSingle(op Op) error {
 }
 
 // SubmitStats reports (0, 0): the portable path has no kernel submission
-// to count, so the batch-fill observability is a Linux-only concern.
+// to count, so the submit counters are a Linux-only concern.
 func (r *fallbackRing) SubmitStats() (enters, ops uint64) {
 	return 0, 0
 }

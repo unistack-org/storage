@@ -76,7 +76,6 @@ type Options struct {
 	// (see store.Options).
 	AsyncRing      int
 	RingPinCPUs    string
-	RingBatchWait  time.Duration
 	RingArenaSlots int
 	RingArenaSlot  int
 	RingHugePages  bool
@@ -156,7 +155,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 		Intent:         d.opts.Intent,
 		AsyncRing:      d.opts.AsyncRing,
 		RingPinCPUs:    d.opts.RingPinCPUs,
-		RingBatchWait:  d.opts.RingBatchWait,
 		RingArenaSlots: d.opts.RingArenaSlots,
 		RingArenaSlot:  d.opts.RingArenaSlot,
 		RingHugePages:  d.opts.RingHugePages,

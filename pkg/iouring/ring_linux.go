@@ -68,13 +68,6 @@ type ioParams struct {
 type uring struct {
 	ringFd int
 
-	// batchWait > 0 makes submitLoop wait up to this long for more ops
-	// after the work channel goes momentarily empty, coalescing a burst
-	// into one larger enter instead of one enter per gap. 0 (the default)
-	// keeps the legacy non-blocking drain (kick the moment the channel is
-	// empty).
-	batchWait time.Duration
-
 	sqRingMap, cqRingMap, sqesMap []byte
 
 	sqHead, sqTail, sqMask, sqArray *uint32
@@ -145,8 +138,8 @@ type uring struct {
 
 	// submitEnters counts io_uring_enter calls issued by the submit loop
 	// (kick) and submitOps counts the ops handed to the kernel. Together
-	// they let a stand prove the batch-fill window coalesces bursts into
-	// fewer enters (enters < ops) instead of one enter per op.
+	// they show how well the submit loop coalesces queued ops (ops per
+	// enter) and that the ring is on the I/O path at all.
 	submitEnters atomic.Uint64
 	submitOps    atomic.Uint64
 }
@@ -180,7 +173,7 @@ func uringEnter(fd uintptr, toSubmit, minComplete uint32, getevents bool) (int, 
 var enterFn = uringEnter
 
 // New creates a ring with the given number of entries.
-func New(entries int) (Ring, error) { return newPinned(entries, nil, 0) }
+func New(entries int) (Ring, error) { return newPinned(entries, nil) }
 
 // NewPinned creates a ring whose internal worker goroutines (the
 // submit/completion loops) run with pin() called on their OS thread
@@ -188,18 +181,10 @@ func New(entries int) (Ring, error) { return newPinned(entries, nil, 0) }
 // pkg/cpu) to keep the ring's threads on dedicated cores. A nil pin
 // behaves like New.
 func NewPinned(entries int, pin func()) (Ring, error) {
-	return newPinned(entries, pin, 0)
+	return newPinned(entries, pin)
 }
 
-// NewPinnedWithBatchWait is like NewPinned but additionally configures the
-// submit batch-fill wait: when batchWait > 0 the submit loop waits up to
-// batchWait for more queued ops before issuing an enter, coalescing bursts
-// into fewer, larger enters. 0 keeps the legacy non-blocking drain.
-func NewPinnedWithBatchWait(entries int, pin func(), batchWait time.Duration) (Ring, error) {
-	return newPinned(entries, pin, batchWait)
-}
-
-func newPinned(entries int, pin func(), batchWait time.Duration) (Ring, error) {
+func newPinned(entries int, pin func()) (Ring, error) {
 	if entries < 8 {
 		entries = 8
 	}
@@ -211,7 +196,7 @@ func newPinned(entries int, pin func(), batchWait time.Duration) (Ring, error) {
 	if err != nil {
 		return nil, fmt.Errorf("io_uring_setup: %w", err)
 	}
-	r := &uring{ringFd: fd, batchWait: batchWait}
+	r := &uring{ringFd: fd}
 	if err := r.mapRings(&p); err != nil {
 		syscall.Close(r.ringFd)
 		return nil, err
@@ -317,14 +302,6 @@ func (r *uring) submitLoop() {
 	if cap > 128 {
 		cap = 128
 	}
-	// batchTimer is the reusable timer for the batch-fill window: Reset
-	// before each wait, Stop+drained after, so no timer is allocated per
-	// empty pass (time.After would allocate one on every pass).
-	var batchTimer *time.Timer
-	if r.batchWait > 0 {
-		batchTimer = time.NewTimer(r.batchWait)
-		defer batchTimer.Stop()
-	}
 	for {
 		first, ok := <-r.work
 		if !ok {
@@ -344,34 +321,10 @@ func (r *uring) submitLoop() {
 					break collect
 				}
 				r.submitOp(op, &batch)
-				continue collect
 			default:
-				// channel momentarily empty
-			}
-			// The channel is empty. Legacy (batchWait <= 0) kicks right
-			// away; with batchWait > 0 we wait a short while for more ops
-			// to arrive so a burst is coalesced into one larger enter.
-			if r.batchWait <= 0 {
-				break collect
-			}
-			// Reuse the loop's timer: Stop and drain any stale fire
-			// before Reset, otherwise a leftover tick would shorten the
-			// window. The channel is empty here, so the timer cannot
-			// fire while we are not in the select.
-			batchTimer.Stop()
-			select {
-			case <-batchTimer.C:
-			default:
-			}
-			batchTimer.Reset(r.batchWait)
-			select {
-			case op, ok2 := <-r.work:
-				if !ok2 {
-					drained = true
-					break collect
-				}
-				r.submitOp(op, &batch)
-			case <-batchTimer.C:
+				// Channel momentarily empty: kick what we have. Waiting
+				// here for more ops only adds latency (measured on the
+				// stand, see todos/claude-speedup/09-redo-step05.md).
 				break collect
 			}
 		}
@@ -821,9 +774,9 @@ func (r *uring) registerSyscall(opcode int, arg any) error {
 }
 
 // SubmitStats reports how many io_uring_enter calls the submit loop has
-// issued and how many ops it has handed to the kernel. With a batch-fill
-// window a burst of N ops yields ops == N and enters < N; without it
-// (batchWait == 0) each op is its own enter, so enters == ops.
+// issued and how many ops it has handed to the kernel. Ops queued while
+// the loop is busy share one enter, so enters <= ops unless enters are
+// retried.
 func (r *uring) SubmitStats() (enters, ops uint64) {
 	return r.submitEnters.Load(), r.submitOps.Load()
 }
