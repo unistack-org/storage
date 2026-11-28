@@ -1,0 +1,69 @@
+File: unistord
+Build ID: 81ec26ea00dfbd21615c3dd941b146e22c96ea42
+Type: cpu
+Time: 2026-11-26 20:04:47 MSK
+Duration: 8s, Total samples = 36.46s (455.67%)
+Showing nodes accounting for 22.82s, 62.59% of 36.46s total
+Dropped 380 nodes (cum <= 0.18s)
+Showing top 60 nodes out of 153
+      flat  flat%   sum%        cum   cum%
+     0.13s  0.36%  0.36%     16.33s 44.79%  github.com/unistack-org/storage/pkg/nbd.(*Server).dispatch.func1
+     0.02s 0.055%  0.41%     16.07s 44.08%  github.com/unistack-org/storage/pkg/nbd.(*Server).transmissionPipelined.func1
+     0.17s  0.47%  0.88%     16.05s 44.02%  github.com/unistack-org/storage/pkg/nbd.(*Server).readWorker
+    13.73s 37.66% 38.54%     13.73s 37.66%  internal/runtime/syscall/linux.Syscall6
+     0.04s  0.11% 38.65%     12.42s 34.06%  syscall.RawSyscall6
+     0.02s 0.055% 38.70%      9.77s 26.80%  github.com/unistack-org/storage/pkg/nbd.(*VolumeBackend).ReadAt
+     0.04s  0.11% 38.81%      9.75s 26.74%  github.com/unistack-org/storage/pkg/client.(*Volume).ReadAt
+     0.08s  0.22% 39.03%      9.65s 26.47%  github.com/unistack-org/storage/pkg/client.(*Volume).readChunk
+         0     0% 39.03%      8.85s 24.27%  syscall.Syscall6
+     0.01s 0.027% 39.06%      8.80s 24.14%  github.com/unistack-org/storage/pkg/iouring.uringEnter
+         0     0% 39.06%      8.06s 22.11%  github.com/unistack-org/storage/pkg/iouring.(*uring).submitLoop
+         0     0% 39.06%      8.06s 22.11%  github.com/unistack-org/storage/pkg/iouring.newPinned.func1
+     0.03s 0.082% 39.14%      7.80s 21.39%  runtime.mcall
+     0.05s  0.14% 39.28%      7.64s 20.95%  github.com/unistack-org/storage/pkg/iouring.(*uring).kick
+     0.15s  0.41% 39.69%      7.39s 20.27%  runtime.schedule
+     0.24s  0.66% 40.35%      6.46s 17.72%  runtime.findRunnable
+     0.05s  0.14% 40.48%      6.27s 17.20%  runtime.park_m
+     0.08s  0.22% 40.70%      5.91s 16.21%  runtime.newstack
+     0.05s  0.14% 40.84%      5.81s 15.94%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Read
+     0.01s 0.027% 40.87%      5.76s 15.80%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).directRead
+     0.03s 0.082% 40.95%      5.75s 15.77%  github.com/unistack-org/storage/pkg/sdsnet.(*Pool).directCall
+     0.07s  0.19% 41.14%      5.70s 15.63%  github.com/unistack-org/storage/pkg/nbd.(*connState).writeStructuredReply
+     0.03s 0.082% 41.22%      5.70s 15.63%  github.com/unistack-org/storage/pkg/sdsnet.(*Direct).Do
+     0.07s  0.19% 41.42%      5.56s 15.25%  github.com/unistack-org/storage/pkg/sdsnet.(*Server).readInto
+     0.04s  0.11% 41.52%      5.49s 15.06%  github.com/unistack-org/storage/pkg/osd.(*objectBackend).ReadAt
+     0.04s  0.11% 41.63%      5.45s 14.95%  github.com/unistack-org/storage/pkg/store.(*Store).ReadAt
+     0.04s  0.11% 41.74%      5.30s 14.54%  runtime.copystack
+     0.12s  0.33% 42.07%      5.25s 14.40%  github.com/unistack-org/storage/pkg/store.(*Store).ringIO
+     0.06s  0.16% 42.24%      4.66s 12.78%  github.com/unistack-org/storage/pkg/iouring.(*uring).SubmitSingle
+     0.24s  0.66% 42.90%      4.15s 11.38%  runtime.lock2
+         0     0% 42.90%      4.15s 11.38%  runtime.lockWithRank (inline)
+         0     0% 42.90%      3.96s 10.86%  internal/poll.ignoringEINTRIO (inline)
+     0.04s  0.11% 43.01%      3.95s 10.83%  syscall.Syscall
+     0.04s  0.11% 43.12%      3.55s  9.74%  bufio.(*Writer).Flush
+     0.03s 0.082% 43.20%      3.51s  9.63%  runtime.chansend1
+     0.01s 0.027% 43.23%      3.50s  9.60%  net.(*conn).Write
+     0.05s  0.14% 43.36%      3.49s  9.57%  net.(*netFD).Write
+     0.13s  0.36% 43.72%      3.48s  9.54%  runtime.chansend
+     0.02s 0.055% 43.77%      3.44s  9.43%  internal/poll.(*FD).Write
+     0.01s 0.027% 43.80%      3.34s  9.16%  github.com/unistack-org/storage/pkg/iouring.(*uring).enqueueOp
+     0.03s 0.082% 43.88%      3.34s  9.16%  syscall.Write (inline)
+         0     0% 43.88%      3.31s  9.08%  syscall.write
+     0.01s 0.027% 43.91%      3.30s  9.05%  runtime.lock (inline)
+     1.37s  3.76% 47.67%      2.96s  8.12%  runtime.pcvalue
+     0.42s  1.15% 48.82%      2.66s  7.30%  runtime.adjustframe
+     0.04s  0.11% 48.93%      2.64s  7.24%  internal/sync.(*Mutex).Lock (inline)
+         0     0% 48.93%      2.64s  7.24%  sync.(*Mutex).Lock (inline)
+     0.06s  0.16% 49.09%      2.60s  7.13%  internal/sync.(*Mutex).lockSlow
+     0.69s  1.89% 50.99%      2.41s  6.61%  runtime.stealWork
+     0.33s  0.91% 51.89%      1.95s  5.35%  runtime.(*unwinder).resolveInternal
+     0.13s  0.36% 52.25%      1.88s  5.16%  github.com/unistack-org/storage/pkg/iouring.(*uring).completionLoop
+         0     0% 52.25%      1.88s  5.16%  github.com/unistack-org/storage/pkg/iouring.newPinned.func2
+     0.02s 0.055% 52.30%      1.88s  5.16%  runtime.systemstack
+     0.24s  0.66% 52.96%      1.85s  5.07%  runtime.(*stkframe).getStackMap
+     0.09s  0.25% 53.21%      1.76s  4.83%  runtime.(*unwinder).next
+     1.66s  4.55% 57.76%      1.66s  4.55%  runtime.futex
+         0     0% 57.76%      1.62s  4.44%  runtime.funcspdelta (inline)
+     0.20s  0.55% 58.31%      1.59s  4.36%  runtime.netpoll
+     0.03s 0.082% 58.39%      1.56s  4.28%  runtime.procyield (inline)
+     1.53s  4.20% 62.59%      1.53s  4.20%  runtime.procyieldAsm
