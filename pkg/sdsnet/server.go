@@ -118,12 +118,33 @@ type Server struct {
 	// is fine because it only runs during shutdown.
 	directInflight atomic.Int64
 
-	mu        sync.Mutex
+	// mu guards the stop protocol. The rule that keeps the two
+	// WaitGroups below race-free: every Add happens while holding mu and
+	// only while closedF is still false, and Close/Shutdown set closedF
+	// under mu before waiting. So no Add can ever overlap (or follow) the
+	// Wait they do — that overlap is what the race detector reported as
+	// a write in Close against a read in ServeListeners (sync.WaitGroup
+	// models Add-from-zero as a read of wg.sema and the first Wait as a
+	// write to it), and it is also what panicked as "WaitGroup is reused
+	// before previous Wait has returned".
+	mu sync.Mutex
+	// listeners is the most recently served batch; it backs Addr().
 	listeners []net.Listener
-	closed    chan struct{}
-	closedF   bool
-	conns     map[net.Conn]*connLife
-	wg        sync.WaitGroup
+	// serves holds every listener whose accept loop is still running,
+	// however many ServeListeners calls it came from (pkg/osd serves a
+	// SO_REUSEPORT probe batch and the control listener on one Server).
+	// Close/Shutdown close these, and an accept loop removes its own
+	// listener when it finishes, so a listener is never closed twice.
+	serves  []net.Listener
+	closed  chan struct{}
+	closedF bool
+	conns   map[net.Conn]*connLife
+	// accepts counts the running accept loops; Close/Shutdown wait for it
+	// so that no goroutine of the server can touch server state after
+	// they return.
+	accepts sync.WaitGroup
+	// wg counts served connections.
+	wg sync.WaitGroup
 }
 
 // connLife tracks whether a served connection is executing a request
@@ -203,42 +224,107 @@ func (s *Server) ServeListeners(lns []net.Listener) error {
 		s.closed = make(chan struct{})
 	}
 	closed := s.closed
+	stopping := s.closedF
 	s.mu.Unlock()
-	var wg sync.WaitGroup
 	var errOnce sync.Once
 	var firstErr error
 	for _, ln := range lns {
-		wg.Add(1)
+		if stopping {
+			// The server is already closed: never start a loop that no
+			// Close/Shutdown would wait for.
+			_ = ln.Close()
+			continue
+		}
+		s.mu.Lock()
+		if s.closedF {
+			s.mu.Unlock()
+			_ = ln.Close()
+			continue
+		}
+		s.serves = append(s.serves, ln)
+		s.accepts.Add(1)
+		s.mu.Unlock()
 		go func(ln net.Listener) {
-			defer wg.Done()
+			defer s.accepts.Done()
 			if err := s.acceptLoop(ln, closed); err != nil {
 				errOnce.Do(func() { firstErr = err })
 			}
 		}(ln)
 	}
-	wg.Wait()
+	s.accepts.Wait()
 	return firstErr
+}
+
+// unserve removes ln from the set Close/Shutdown closes and returns
+// whether it was still there. The first caller to claim it owns the
+// responsibility to close it, so a listener is never closed twice (a
+// second close would surface as a spurious error from Close).
+func (s *Server) unserve(ln net.Listener) bool {
+	for i, l := range s.serves {
+		if l != ln {
+			continue
+		}
+		s.serves = append(s.serves[:i], s.serves[i+1:]...)
+		return true
+	}
+	return false
 }
 
 // acceptLoop is the per-listener accept loop of ServeListeners.
 func (s *Server) acceptLoop(ln net.Listener, closed chan struct{}) error {
 	var wg sync.WaitGroup
+	defer func() {
+		s.mu.Lock()
+		owned := s.unserve(ln)
+		s.mu.Unlock()
+		if owned {
+			_ = ln.Close()
+		}
+	}()
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			select {
 			case <-closed:
 				wg.Wait()
-				s.wg.Wait()
 				return nil
 			default:
 			}
 			return err
 		}
+		select {
+		case <-closed:
+			// Shutdown began after this connection completed; refuse it
+			// instead of serving (or handshaking) it.
+			_ = c.Close()
+			wg.Wait()
+			return nil
+		default:
+		}
 		if s.TLS != nil {
 			tc := tls.Server(c, s.TLS)
 			_ = tc.SetDeadline(time.Now().Add(handshakeTLS))
-			if err := tc.Handshake(); err != nil {
+			// Track the raw socket while it handshakes: a client that
+			// connects and stays silent would otherwise hold the accept
+			// loop (and therefore Close) for the whole handshake timeout.
+			// It is not busy, so the drain closes it like an idle one.
+			s.mu.Lock()
+			if s.closedF {
+				s.mu.Unlock()
+				_ = c.Close()
+				wg.Wait()
+				return nil
+			}
+			if s.conns == nil {
+				s.conns = make(map[net.Conn]*connLife)
+			}
+			s.conns[c] = &connLife{}
+			s.mu.Unlock()
+			err := tc.Handshake()
+			s.mu.Lock()
+			delete(s.conns, c)
+			s.mu.Unlock()
+			if err != nil {
 				_ = c.Close()
 				if s.Logf != nil {
 					s.Logf("sdsnet: tls handshake: %v", err)
@@ -248,15 +334,21 @@ func (s *Server) acceptLoop(ln net.Listener, closed chan struct{}) error {
 			_ = tc.SetDeadline(time.Time{})
 			c = tc
 		}
-		wg.Add(1)
-		s.wg.Add(1)
 		life := &connLife{}
 		s.mu.Lock()
+		if s.closedF {
+			s.mu.Unlock()
+			_ = c.Close()
+			wg.Wait()
+			return nil
+		}
 		if s.conns == nil {
 			s.conns = make(map[net.Conn]*connLife)
 		}
 		s.conns[c] = life
+		s.wg.Add(1)
 		s.mu.Unlock()
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer s.wg.Done()
@@ -276,12 +368,17 @@ func (s *Server) acceptLoop(ln net.Listener, closed chan struct{}) error {
 func (s *Server) ServeConn(c net.Conn) {
 	life := &connLife{}
 	s.mu.Lock()
+	if s.closedF {
+		s.mu.Unlock()
+		_ = c.Close()
+		return
+	}
 	if s.conns == nil {
 		s.conns = make(map[net.Conn]*connLife)
 	}
 	s.conns[c] = life
-	s.mu.Unlock()
 	s.wg.Add(1)
+	s.mu.Unlock()
 	defer s.wg.Done()
 	s.handle(c, life)
 	s.mu.Lock()
@@ -327,8 +424,10 @@ func (s *Server) directWaitAll() {
 	}
 }
 
-// Close stops accepting and waits for per-connection goroutines. Call it
-// concurrently with Serve.
+// Close stops accepting and waits for every goroutine of the server:
+// the accept loops and the per-connection handlers. When it returns,
+// nothing of this Server runs any more, so the caller may free what the
+// Backends point at. Call it concurrently with Serve.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if s.closed == nil {
@@ -339,7 +438,7 @@ func (s *Server) Close() error {
 		close(s.closed)
 	}
 	var err error
-	for _, ln := range s.listeners {
+	for _, ln := range s.serves {
 		if e := ln.Close(); e != nil && err == nil {
 			err = e
 		}
@@ -354,6 +453,9 @@ func (s *Server) Close() error {
 	// counted (directEnter runs before its draining check) and answered
 	// StatusIO; in-flight ones finish before Close returns.
 	s.draining.Store(true)
+	// Accept loops first: while one is still running it can register a
+	// new connection, which would be an Add on s.wg after the Wait below.
+	s.accepts.Wait()
 	s.wg.Wait()
 	s.directWaitAll()
 	return err
@@ -379,7 +481,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		close(s.closed)
 	}
 	var err error
-	for _, ln := range s.listeners {
+	for _, ln := range s.serves {
 		if e := ln.Close(); e != nil && err == nil {
 			err = e
 		}
@@ -389,6 +491,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 
 	done := make(chan struct{})
 	go func() {
+		// Accept loops first: one that is still running can register a
+		// new connection, which would be an Add on s.wg after the Wait.
+		s.accepts.Wait()
 		s.wg.Wait()
 		// In-process calls are not tracked by s.wg; wait for them too so a
 		// direct call started before Shutdown never runs on a store the
