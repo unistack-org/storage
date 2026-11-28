@@ -1,0 +1,14 @@
+
+### budget M
+job                                                    ours-nbd                                   ours-vduse
+                        IOPS|MBps   p99us   maxms  cores  /core      IOPS|MBps   p99us   maxms  cores  /core
+randread4k-qd1           781!T3     489    6201   0.13     6028      1225!T3     502    5848   0.16     7777
+randread4k-qd128       30243 T2    6193     301   2.72    11131    142039 T2    2834      35   5.75    24690
+randwrite4k-qd1         2989 T3     469    5029   1.27     2355      3962 T2     528    5015   1.49     2665
+randwrite4k-qd128      34319 T2    5734      13   5.86     5858     80864 T3    4293      20  10.14     7975
+read1m-qd16              791 T3   37487     218   1.64      484       759 T3   32113    3516   1.96      387
+write1m-qd16             581 T3   33817    4586   3.28      177       451 T3  198181    5815   3.35      135
+ours-nbd: mem_peak=510902272
+ours-vduse: mem_peak=232259584
+
+'!' = spread between the repetitions > 20%; 'Tn' = n repetitions saw NVMe timeouts ("completion polled") and are excluded, unless all were hit; maxms = max clat over the kept repetitions; 1m jobs are MB/s; cores = slice CPU / wall time.

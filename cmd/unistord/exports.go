@@ -568,7 +568,7 @@ func (a *adminAPI) exportError(w http.ResponseWriter, name string, err error) {
 		jsonError(w, http.StatusNotFound, "%v", err)
 	case errors.Is(err, errVDUSEUnsupported), errors.Is(err, errVDUSEKernelAbsent):
 		jsonError(w, http.StatusNotImplemented, "%v", err)
-	case errors.Is(err, errNBDNetlinkUnsupported):
+	case errors.Is(err, errNBDNetlinkUnsupported), errors.Is(err, errNBDNetlinkKernelUnavailable):
 		jsonError(w, http.StatusNotImplemented, "%v", err)
 	case strings.HasPrefix(err.Error(), "nbd: export") && strings.HasSuffix(err.Error(), "not found"):
 		jsonError(w, http.StatusNotFound, "%v", err)

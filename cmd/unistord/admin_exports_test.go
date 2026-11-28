@@ -263,9 +263,10 @@ func TestAdminVDUSEUnsupported(t *testing.T) {
 }
 
 // TestAdminNBDNetlinkEndpoints walks the nbd-netlink export surface: add
-// (201 on Linux, 501 elsewhere), the device listed, and removal (200 on
-// Linux, 501 elsewhere). The kernel netlink NBD family is only exercised on
-// Linux; on other platforms the manager answers errNBDNetlinkUnsupported.
+// (201 on Linux with a usable netlink NBD interface, 501 elsewhere —
+// non-Linux, or the kernel's netlink NBD interface unusable here, where the
+// manager answers errNBDNetlinkUnsupported or errNBDNetlinkKernelUnavailable),
+// the device listed, and removal (200 on Linux, 501 elsewhere).
 func TestAdminNBDNetlinkEndpoints(t *testing.T) {
 	env := startHubEnv(t)
 	h := env.admin.srv.Handler

@@ -25,6 +25,14 @@ import (
 // admin API can map it to HTTP 501.
 var errNBDNetlinkUnsupported = errors.New("nbd-netlink requires Linux (the kernel generic-netlink nbd family); this binary was built for a non-Linux platform")
 
+// errNBDNetlinkKernelUnavailable answers -nbd-netlink on Linux when the
+// kernel's netlink NBD interface is not usable for device creation here:
+// either the "nbd" family is absent (the nbd module is not loaded) or the
+// kernel refused NBD_CMD_CONNECT (e.g. missing privilege in this
+// environment). The admin API maps it to 501, like errVDUSEKernelAbsent,
+// so a control plane sees "unsupported here", not an internal error.
+var errNBDNetlinkKernelUnavailable = errors.New("nbd-netlink requires a usable netlink NBD kernel interface on Linux (the nbd family is missing or the kernel refused the connect; load the nbd module with `modprobe nbd`)")
+
 // nbdNetlinkDevice is one live kernel NBD device created via the generic
 // netlink "nbd" family. The daemon owns the daemon-side end of a socketpair
 // (served by nbd.Server.ServeConn); the kernel owns the other end and talks
@@ -248,10 +256,13 @@ func (m *nbdNetlinkManager) createDeviceLocked(name string, be nbd.Backend, read
 	syscall.Close(kernelFD)
 	if err != nil {
 		syscall.Close(daemonFD)
-		if strings.Contains(err.Error(), "not found") {
-			return fmt.Errorf("nbd netlink family not found (load the nbd module: `modprobe nbd`): %w", err)
-		}
-		return err
+		// The kernel could not create the netlink NBD device: either the
+		// "nbd" family is absent (the nbd module is not loaded) or the
+		// kernel refused NBD_CMD_CONNECT (e.g. no privilege in this
+		// environment). Either way the kernel's netlink NBD interface is not
+		// usable here, so the admin API maps it to 501 (like
+		// errVDUSEKernelAbsent) instead of a bare 500.
+		return fmt.Errorf("%w: %v", errNBDNetlinkKernelUnavailable, err)
 	}
 
 	// Wrap the daemon-side fd in a net.Conn for ServeConn.

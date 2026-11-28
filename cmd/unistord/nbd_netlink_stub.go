@@ -15,6 +15,12 @@ import (
 // kernel generic-netlink NBD client (i.e. non-Linux).
 var errNBDNetlinkUnsupported = errors.New("nbd-netlink requires Linux (the kernel generic-netlink nbd family); this binary was built for a non-Linux platform")
 
+// errNBDNetlinkKernelUnavailable is the Linux-only "kernel's netlink NBD
+// interface not usable here" state (see nbd_netlink_linux.go). The non-Linux
+// stub never returns it; it is defined here so the platform-independent
+// admin API can map it to 501 on every platform.
+var errNBDNetlinkKernelUnavailable = errors.New("nbd-netlink requires a usable netlink NBD kernel interface on Linux (the nbd family is missing or the kernel refused the connect; load the nbd module with `modprobe nbd`)")
+
 // nbdNetlinkDeviceInfo is the per-device info reported by list(). It mirrors
 // the Linux definition so the admin API and CLI have one shape on every
 // platform.

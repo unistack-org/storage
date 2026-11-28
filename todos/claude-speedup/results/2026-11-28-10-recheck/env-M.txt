@@ -1,0 +1,6 @@
+budget=M cpus=8-15,40-47 ncpu=16 mem=8G runtime=30 ramp=5 reps=3
+ 22:23:04 up 4 days,  6:44,  1 user,  load average: 15.72, 15.66, 16.39
+64
+schedutil
+nvme timeouts: 39
+mce: 835

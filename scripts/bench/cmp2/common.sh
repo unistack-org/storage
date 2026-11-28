@@ -32,8 +32,10 @@ slice_mem_peak() { systemctl show "$1" -p MemoryPeak --value; }
 
 # NVMe requests that lost their interrupt and were reaped by the 5 s
 # timeout ("completion polled"). Each one stalls a request for ~5.07 s, so
-# a repetition that saw any is not a valid measurement.
-nvme_timeouts() { sudo -n dmesg | grep -c 'timeout, completion polled'; }
+# a repetition that saw any is not a valid measurement. Counted from the
+# kernel journal since a unix timestamp: the dmesg ring wraps within minutes
+# on this host (MCE flood), so a before/after dmesg count goes negative.
+nvme_timeouts_since() { sudo -n journalctl -k --since "@$1" --no-pager -q | grep -c 'timeout, completion polled'; }
 
 check_affinity() { # unit -> prints Cpus_allowed_list of its main pid
   local pid
@@ -53,8 +55,8 @@ fio_job() {
   local r
   for r in $(seq 1 "$REPS"); do
     sync; sleep 3
-    local c0 c1 t0 t1 n0 n1
-    n0=$(nvme_timeouts)
+    local c0 c1 t0 t1 s0 nto
+    s0=$(date +%s)
     c0=$(slice_cpu_ns "$slice"); t0=$(date +%s%N)
     sudo -n timeout --signal=KILL $((RUNTIME + RAMP + 60)) taskset -c $FIO_CPUS /usr/bin/fio \
       --ioengine=libaio --direct=1 --time_based --runtime=$RUNTIME --ramp_time=$RAMP \
@@ -62,9 +64,9 @@ fio_job() {
       > "$out/${name}_r$r.json" 2> "$out/${name}_r$r.err"
     local rc=$?
     t1=$(date +%s%N); c1=$(slice_cpu_ns "$slice")
-    n1=$(nvme_timeouts)
-    echo "$name r$r rc=$rc cpu_ns=$((c1 - c0)) wall_ns=$((t1 - t0)) nvme_to=$((n1 - n0))" >> "$out/cpu.txt"
-    [ "$n1" != "$n0" ] && log "NVMe timeouts during $name r$r: $((n1 - n0)) — rep excluded from the median"
+    nto=$(nvme_timeouts_since "$s0")
+    echo "$name r$r rc=$rc cpu_ns=$((c1 - c0)) wall_ns=$((t1 - t0)) nvme_to=$nto" >> "$out/cpu.txt"
+    [ "$nto" != 0 ] && log "NVMe timeouts during $name r$r: $nto — rep excluded from the median"
     if [ $rc -eq 137 ] || [ $rc -eq 124 ]; then
       log "HANG: $name r$r on $dev (rc=$rc) — collecting state, aborting"
       mkdir -p "$out/hang"
