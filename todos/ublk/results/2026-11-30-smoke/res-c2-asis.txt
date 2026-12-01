@@ -1,0 +1,33 @@
+[21:16:00] daemon up pid=420973 
+=== attempt 1
+unistorctl: export create: POST /v1/exports: HTTP 500: ublk: ADD_DEV: ublk: wait ADD_DEV: invalid argument
+rc=1
+no live exports
+device: 
+[21:16:00] no block device
+unit: active
+ublk devs: /dev/ublkc0 
+D-state: 1
+no live exports
+=== attempt 2
+unistorctl: export create: POST /v1/exports: HTTP 500: ublk: ADD_DEV: ublk: wait ADD_DEV: invalid argument
+rc=1
+no live exports
+device: 
+[21:16:00] no block device
+unit: active
+ublk devs: /dev/ublkc0 /dev/ublkc1 
+D-state: 1
+no live exports
+=== attempt 3
+unistorctl: export create: POST /v1/exports: HTTP 500: ublk: ADD_DEV: ublk: wait ADD_DEV: invalid argument
+rc=1
+no live exports
+device: 
+[21:16:00] no block device
+unit: active
+ublk devs: /dev/ublkc0 /dev/ublkc1 /dev/ublkc2 
+D-state: 1
+no live exports
+=== daemon journal ublk:
+=== D: 1

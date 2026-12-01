@@ -1,0 +1,20 @@
+ublk export w2 volume "vol2"
+  device: /dev/ublkb1
+rw device /dev/ublkb1
+write rc=0
+removed ublk export "w2"
+rm rc=0
+ublk export r2 volume "vol2"
+  read-only
+  device: /dev/ublkb1
+ro device /dev/ublkb1
+ro flag: 1
+pattern md5: 38cdf86d9c1de44bdfd77377c2565661
+ublk ro md5: 38cdf86d9c1de44bdfd77377c2565661
+dd: error writing '/dev/ublkb1': Operation not permitted
+write to ro device rc=1 (must be non-zero)
+ro md5 after write attempt: 38cdf86d9c1de44bdfd77377c2565661
+removed ublk export "r2"
+rm rc=0
+nbd md5:     38cdf86d9c1de44bdfd77377c2565661
+--- kernel ublk lines:

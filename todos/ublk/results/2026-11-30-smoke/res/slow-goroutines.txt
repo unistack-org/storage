@@ -1,0 +1,435 @@
+goroutine 3145451 [running]:
+runtime/pprof.writeGoroutineStacks({0x1010a90, 0x12dec58bc000})
+	runtime/pprof/pprof.go:816 +0x69
+runtime/pprof.writeGoroutine({0x1010a90?, 0x12dec58bc000?}, 0x12dec5832dc0?)
+	runtime/pprof/pprof.go:779 +0x25
+runtime/pprof.(*Profile).WriteTo(0x106c6e0?, {0x1010a90?, 0x12dec58bc000?}, 0xc?)
+	runtime/pprof/pprof.go:405 +0x149
+net/http/pprof.handler.ServeHTTP({0x12dec54a2581, 0x9}, {0x1013c00, 0x12dec58bc000}, 0x12dec58b7400)
+	net/http/pprof/pprof.go:272 +0x554
+net/http/pprof.Index({0x1013c00, 0x12dec58bc000}, 0x12dec58b7400?)
+	net/http/pprof/pprof.go:391 +0xdc
+net/http.HandlerFunc.ServeHTTP(0x10839c0?, {0x1013c00?, 0x12dec58bc000?}, 0x6ff6ba?)
+	net/http/server.go:2362 +0x29
+net/http.(*ServeMux).ServeHTTP(0x4890d9?, {0x1013c00, 0x12dec58bc000}, 0x12dec58b7400)
+	net/http/server.go:2927 +0x1cf
+net/http.serverHandler.ServeHTTP({0x12dec5e1c680?}, {0x1013c00?, 0x12dec58bc000?}, 0x1?)
+	net/http/server.go:3440 +0x8e
+net/http.(*conn).serve(0x12dec57b8120, {0x1014268, 0x12dec579a2a0})
+	net/http/server.go:2161 +0x6dc
+created by net/http.(*Server).Serve in goroutine 6
+	net/http/server.go:3608 +0x4fd
+
+goroutine 1 [sync.WaitGroup.Wait, 13 minutes]:
+sync.runtime_SemacquireWaitGroup(0x12dec553e8a0?, 0xe0?)
+	runtime/sema.go:114 +0x2e
+sync.(*WaitGroup).Wait(0x12dec548eac0)
+	sync/waitgroup.go:206 +0x85
+github.com/unistack-org/storage/pkg/nbd.(*Server).ServeListeners(0x12dec5530960, {0x12dec59458b0, 0x1, 0x1})
+	github.com/unistack-org/storage/pkg/nbd/server.go:195 +0x27a
+main.serve({0x1014658, 0x12dec5523900}, 0x12dec5533aa0, {0x7fff4fed0e6e, 0xf}, {0x7fff4fed0e8b, 0x0}, 0x0, 0x12dec582e0a0, {0x0, ...}, ...)
+	github.com/unistack-org/storage/cmd/unistord/main.go:1039 +0x710
+main.main()
+	github.com/unistack-org/storage/cmd/unistord/main.go:876 +0x6b0e
+
+goroutine 6 [IO wait]:
+internal/poll.runtime_pollWait(0x7f93593b6a00, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec579c000?, 0x100?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x12dec579c000)
+	internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x12dec579c000)
+	net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x12dec57b2000)
+	net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x12dec57b2000)
+	net/tcpsock.go:387 +0x30
+net/http.(*Server).Serve(0x12dec5602280, {0x1013c60, 0x12dec57b2000})
+	net/http/server.go:3578 +0x379
+net/http.(*Server).ListenAndServe(0x12dec5602280)
+	net/http/server.go:3489 +0x71
+main.main.func2()
+	github.com/unistack-org/storage/cmd/unistord/main.go:381 +0xbc
+created by main.main in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:379 +0x1e25
+
+goroutine 8 [syscall, 13 minutes]:
+os/signal.signal_recv()
+	runtime/sigqueue.go:152 +0x98
+os/signal.loop()
+	os/signal/signal_unix.go:23 +0x13
+created by os/signal.Notify.func2.1 in goroutine 1
+	os/signal/signal.go:164 +0x1f
+
+goroutine 19 [select, 13 minutes]:
+os/signal.NotifyContext.func1()
+	os/signal/signal.go:304 +0x7c
+created by os/signal.NotifyContext in goroutine 1
+	os/signal/signal.go:303 +0x165
+
+goroutine 33 [select, 13 minutes]:
+main.(*reloadState).signalReload.func1()
+	github.com/unistack-org/storage/cmd/unistord/reload.go:569 +0xff
+created by main.(*reloadState).signalReload in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/reload.go:566 +0x106
+
+goroutine 34 [IO wait]:
+internal/poll.runtime_pollWait(0x7f93593b6800, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec579c080?, 0x100?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x12dec579c080)
+	internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x12dec579c080)
+	net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x12dec57b2080)
+	net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x12dec57b2080)
+	net/tcpsock.go:387 +0x30
+net/http.(*Server).Serve(0x12dec5824280, {0x1013c60, 0x12dec57b2080})
+	net/http/server.go:3578 +0x379
+net/http.(*Server).ListenAndServe(0x12dec5824280)
+	net/http/server.go:3489 +0x71
+main.(*adminAPI).serve.func2()
+	github.com/unistack-org/storage/cmd/unistord/admin.go:198 +0x1b
+main.(*adminAPI).serve(0x12dec5842080, {0x1014658, 0x12dec5523900})
+	github.com/unistack-org/storage/cmd/unistord/admin.go:202 +0x188
+created by main.main in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:751 +0x5db7
+
+goroutine 36 [select, 13 minutes]:
+github.com/unistack-org/storage/pkg/osd.(*Daemon).Run(0x12dec5832420, {0x1014658, 0x12dec5523900})
+	github.com/unistack-org/storage/pkg/osd/osd.go:270 +0xd91
+main.clusterBoot.func4()
+	github.com/unistack-org/storage/cmd/unistord/main.go:1236 +0x28
+created by main.clusterBoot in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:1236 +0xd4d
+
+goroutine 49 [chan receive, 13 minutes]:
+main.(*adminAPI).serve.func1()
+	github.com/unistack-org/storage/cmd/unistord/admin.go:190 +0x3c
+created by main.(*adminAPI).serve in goroutine 34
+	github.com/unistack-org/storage/cmd/unistord/admin.go:189 +0xa5
+
+goroutine 37 [select, 13 minutes]:
+github.com/unistack-org/storage/pkg/osd.(*Daemon).Run(0x12dec5832580, {0x1014658, 0x12dec5523900})
+	github.com/unistack-org/storage/pkg/osd/osd.go:270 +0xd91
+main.clusterBoot.func4()
+	github.com/unistack-org/storage/cmd/unistord/main.go:1236 +0x28
+created by main.clusterBoot in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:1236 +0xd4d
+
+goroutine 38 [select, 13 minutes]:
+github.com/unistack-org/storage/pkg/osd.(*Daemon).Run(0x12dec58326e0, {0x1014658, 0x12dec5523900})
+	github.com/unistack-org/storage/pkg/osd/osd.go:270 +0xd91
+main.clusterBoot.func4()
+	github.com/unistack-org/storage/cmd/unistord/main.go:1236 +0x28
+created by main.clusterBoot in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:1236 +0xd4d
+
+goroutine 39 [chan receive]:
+github.com/unistack-org/storage/pkg/iouring.(*uring).submitLoop(0x12dec5862180)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:306 +0xed
+github.com/unistack-org/storage/pkg/iouring.newPinned.func1()
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:218 +0x32
+created by github.com/unistack-org/storage/pkg/iouring.newPinned in goroutine 38
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:214 +0x40b
+
+goroutine 20 [chan receive]:
+github.com/unistack-org/storage/pkg/iouring.(*uring).submitLoop(0x12dec55ce180)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:306 +0xed
+github.com/unistack-org/storage/pkg/iouring.newPinned.func1()
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:218 +0x32
+created by github.com/unistack-org/storage/pkg/iouring.newPinned in goroutine 36
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:214 +0x40b
+
+goroutine 65 [chan receive]:
+github.com/unistack-org/storage/pkg/iouring.(*uring).submitLoop(0x12dec590c180)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:306 +0xed
+github.com/unistack-org/storage/pkg/iouring.newPinned.func1()
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:218 +0x32
+created by github.com/unistack-org/storage/pkg/iouring.newPinned in goroutine 37
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:214 +0x40b
+
+goroutine 66 [syscall]:
+syscall.Syscall6(0x1aa, 0x8, 0x0, 0x1, 0x1, 0x0, 0x0)
+	syscall/syscall_linux.go:96 +0x39
+github.com/unistack-org/storage/pkg/iouring.uringEnter(0x8?, 0x0?, 0x0?, 0x0?)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:164 +0x2b
+github.com/unistack-org/storage/pkg/iouring.(*uring).completionLoop(0x12dec590c180)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:541 +0x3c9
+github.com/unistack-org/storage/pkg/iouring.newPinned.func2()
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:224 +0x32
+created by github.com/unistack-org/storage/pkg/iouring.newPinned in goroutine 37
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:220 +0x473
+
+goroutine 21 [syscall]:
+syscall.Syscall6(0x1aa, 0x9, 0x0, 0x1, 0x1, 0x0, 0x0)
+	syscall/syscall_linux.go:96 +0x39
+github.com/unistack-org/storage/pkg/iouring.uringEnter(0x10101b0?, 0x0?, 0x0?, 0x0?)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:164 +0x2b
+github.com/unistack-org/storage/pkg/iouring.(*uring).completionLoop(0x12dec55ce180)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:541 +0x3c9
+github.com/unistack-org/storage/pkg/iouring.newPinned.func2()
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:224 +0x32
+created by github.com/unistack-org/storage/pkg/iouring.newPinned in goroutine 36
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:220 +0x473
+
+goroutine 40 [syscall]:
+syscall.Syscall6(0x1aa, 0xa, 0x0, 0x1, 0x1, 0x0, 0x0)
+	syscall/syscall_linux.go:96 +0x39
+github.com/unistack-org/storage/pkg/iouring.uringEnter(0xa?, 0x0?, 0x0?, 0x0?)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:164 +0x2b
+github.com/unistack-org/storage/pkg/iouring.(*uring).completionLoop(0x12dec5862180)
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:541 +0x3c9
+github.com/unistack-org/storage/pkg/iouring.newPinned.func2()
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:224 +0x32
+created by github.com/unistack-org/storage/pkg/iouring.newPinned in goroutine 38
+	github.com/unistack-org/storage/pkg/iouring/ring_linux.go:220 +0x473
+
+goroutine 30 [chan receive, 13 minutes]:
+main.serve.func1()
+	github.com/unistack-org/storage/cmd/unistord/main.go:1027 +0x4a
+created by main.serve in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:1026 +0x6f1
+
+goroutine 28 [chan receive, 13 minutes]:
+main.main.func4.1()
+	github.com/unistack-org/storage/cmd/unistord/main.go:406 +0x65
+created by main.main.func4 in goroutine 1
+	github.com/unistack-org/storage/cmd/unistord/main.go:404 +0xaf
+
+goroutine 68 [select]:
+github.com/unistack-org/storage/pkg/meta.(*DirStore).poll(0x12dec5812000, 0x12dec5950000)
+	github.com/unistack-org/storage/pkg/meta/meta.go:278 +0xc5
+created by github.com/unistack-org/storage/pkg/meta.(*DirStore).Watch in goroutine 37
+	github.com/unistack-org/storage/pkg/meta/meta.go:270 +0x207
+
+goroutine 23 [select]:
+github.com/unistack-org/storage/pkg/meta.(*DirStore).poll(0x12dec5812000, 0x12dec5a04000)
+	github.com/unistack-org/storage/pkg/meta/meta.go:278 +0xc5
+created by github.com/unistack-org/storage/pkg/meta.(*DirStore).Watch in goroutine 36
+	github.com/unistack-org/storage/pkg/meta/meta.go:270 +0x207
+
+goroutine 42 [select]:
+github.com/unistack-org/storage/pkg/meta.(*DirStore).poll(0x12dec5812000, 0x12dec582f540)
+	github.com/unistack-org/storage/pkg/meta/meta.go:278 +0xc5
+created by github.com/unistack-org/storage/pkg/meta.(*DirStore).Watch in goroutine 38
+	github.com/unistack-org/storage/pkg/meta/meta.go:270 +0x207
+
+goroutine 43 [sync.WaitGroup.Wait, 13 minutes]:
+sync.runtime_SemacquireWaitGroup(0x12dec559c120?, 0xc0?)
+	runtime/sema.go:114 +0x2e
+sync.(*WaitGroup).Wait(0x12dec580e8c8)
+	sync/waitgroup.go:206 +0x85
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners(0x12dec580e820, {0x12dec587e860, 0x1, 0x0?})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:254 +0x492
+github.com/unistack-org/storage/pkg/osd.(*Daemon).Run.func3()
+	github.com/unistack-org/storage/pkg/osd/osd.go:260 +0x2c
+created by github.com/unistack-org/storage/pkg/osd.(*Daemon).Run in goroutine 38
+	github.com/unistack-org/storage/pkg/osd/osd.go:260 +0xa93
+
+goroutine 24 [sync.WaitGroup.Wait, 13 minutes]:
+sync.runtime_SemacquireWaitGroup(0x12dec559c100?, 0x60?)
+	runtime/sema.go:114 +0x2e
+sync.(*WaitGroup).Wait(0x12dec55cc248)
+	sync/waitgroup.go:206 +0x85
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners(0x12dec55cc1a0, {0x12dec55f81c0, 0x1, 0x0?})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:254 +0x492
+github.com/unistack-org/storage/pkg/osd.(*Daemon).Run.func3()
+	github.com/unistack-org/storage/pkg/osd/osd.go:260 +0x2c
+created by github.com/unistack-org/storage/pkg/osd.(*Daemon).Run in goroutine 36
+	github.com/unistack-org/storage/pkg/osd/osd.go:260 +0xa93
+
+goroutine 69 [sync.WaitGroup.Wait, 13 minutes]:
+sync.runtime_SemacquireWaitGroup(0x12dec5914100?, 0x80?)
+	runtime/sema.go:114 +0x2e
+sync.(*WaitGroup).Wait(0x12dec5908248)
+	sync/waitgroup.go:206 +0x85
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners(0x12dec59081a0, {0x12dec5944170, 0x1, 0x0?})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:254 +0x492
+github.com/unistack-org/storage/pkg/osd.(*Daemon).Run.func3()
+	github.com/unistack-org/storage/pkg/osd/osd.go:260 +0x2c
+created by github.com/unistack-org/storage/pkg/osd.(*Daemon).Run in goroutine 37
+	github.com/unistack-org/storage/pkg/osd/osd.go:260 +0xa93
+
+goroutine 25 [IO wait, 13 minutes]:
+internal/poll.runtime_pollWait(0x7f93593b6200, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec55ba080?, 0x100?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x12dec55ba080)
+	internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x12dec55ba080)
+	net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x12dec55d8040)
+	net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x12dec55d8040)
+	net/tcpsock.go:387 +0x30
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).acceptLoop(0x12dec55cc1a0, {0x1013c60, 0x12dec55d8040}, 0x12dec5a02070)
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:285 +0xe5
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners.func1({0x1013c60?, 0x12dec55d8040?})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:249 +0x7f
+created by github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners in goroutine 24
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:247 +0x46c
+
+goroutine 70 [IO wait, 13 minutes]:
+internal/poll.runtime_pollWait(0x7f93593b6600, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec5946000?, 0x100?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x12dec5946000)
+	internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x12dec5946000)
+	net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x12dec591a040)
+	net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x12dec591a040)
+	net/tcpsock.go:387 +0x30
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).acceptLoop(0x12dec59081a0, {0x1013c60, 0x12dec591a040}, 0x12dec594e070)
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:285 +0xe5
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners.func1({0x1013c60?, 0x12dec591a040?})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:249 +0x7f
+created by github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners in goroutine 69
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:247 +0x46c
+
+goroutine 26 [IO wait, 13 minutes]:
+internal/poll.runtime_pollWait(0x7f93593b6400, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec5842300?, 0x100?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x12dec5842300)
+	internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x12dec5842300)
+	net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x12dec58124c0)
+	net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x12dec58124c0)
+	net/tcpsock.go:387 +0x30
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).acceptLoop(0x12dec580e820, {0x1013c60, 0x12dec58124c0}, 0x12dec5a020e0)
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:285 +0xe5
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners.func1({0x1013c60?, 0x12dec58124c0?})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:249 +0x7f
+created by github.com/unistack-org/storage/pkg/sdsnet.(*Server).ServeListeners in goroutine 43
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:247 +0x46c
+
+goroutine 31 [IO wait, 13 minutes]:
+internal/poll.runtime_pollWait(0x7f93593b5e00, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec579c180?, 0x100?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Accept(0x12dec579c180)
+	internal/poll/fd_unix.go:618 +0x27d
+net.(*netFD).accept(0x12dec579c180)
+	net/fd_unix.go:149 +0x29
+net.(*TCPListener).accept(0x12dec5523b40)
+	net/tcpsock_posix.go:159 +0x1b
+net.(*TCPListener).Accept(0x12dec5523b40)
+	net/tcpsock.go:387 +0x30
+github.com/unistack-org/storage/pkg/nbd.(*Server).acceptLoop(0x12dec5530960, {0x1013c60, 0x12dec5523b40})
+	github.com/unistack-org/storage/pkg/nbd/server.go:202 +0x50
+github.com/unistack-org/storage/pkg/nbd.(*Server).ServeListeners.func1({0x1013c60?, 0x12dec5523b40?})
+	github.com/unistack-org/storage/pkg/nbd/server.go:190 +0x73
+created by github.com/unistack-org/storage/pkg/nbd.(*Server).ServeListeners in goroutine 1
+	github.com/unistack-org/storage/pkg/nbd/server.go:188 +0x153
+
+goroutine 100 [select]:
+github.com/unistack-org/storage/pkg/meta.(*DirStore).poll(0x12dec5812000, 0x12dec55647d0)
+	github.com/unistack-org/storage/pkg/meta/meta.go:278 +0xc5
+created by github.com/unistack-org/storage/pkg/meta.(*DirStore).Watch in goroutine 97
+	github.com/unistack-org/storage/pkg/meta/meta.go:270 +0x207
+
+goroutine 101 [select, 13 minutes]:
+github.com/unistack-org/storage/pkg/client.(*Volume).startQoSWatch.func1.1()
+	github.com/unistack-org/storage/pkg/client/client.go:1349 +0x125
+created by github.com/unistack-org/storage/pkg/client.(*Volume).startQoSWatch.func1 in goroutine 97
+	github.com/unistack-org/storage/pkg/client/client.go:1346 +0xf5
+
+goroutine 102 [select]:
+github.com/unistack-org/storage/pkg/meta.(*DirStore).poll(0x12dec5812000, 0x12dec5564820)
+	github.com/unistack-org/storage/pkg/meta/meta.go:278 +0xc5
+created by github.com/unistack-org/storage/pkg/meta.(*DirStore).Watch in goroutine 97
+	github.com/unistack-org/storage/pkg/meta/meta.go:270 +0x207
+
+goroutine 103 [select, 13 minutes]:
+github.com/unistack-org/storage/pkg/client.(*Volume).startQoSWatch.func1.1()
+	github.com/unistack-org/storage/pkg/client/client.go:1349 +0x125
+created by github.com/unistack-org/storage/pkg/client.(*Volume).startQoSWatch.func1 in goroutine 97
+	github.com/unistack-org/storage/pkg/client/client.go:1346 +0xf5
+
+goroutine 104 [sync.WaitGroup.Wait, locked to thread]:
+sync.runtime_SemacquireWaitGroup(0x12dec559a6f0?, 0x78?)
+	runtime/sema.go:114 +0x2e
+sync.(*WaitGroup).Wait(0x12dec55d13e0)
+	sync/waitgroup.go:206 +0x85
+github.com/unistack-org/storage/pkg/store.(*Store).ringIO(0x12dec55ce000, 0x12dec59684c0, {0x7f93499a8000, 0x1000, 0x100000}, 0x219000, 0x0)
+	github.com/unistack-org/storage/pkg/store/asyncio.go:54 +0x3a5
+github.com/unistack-org/storage/pkg/store.(*Store).ReadAt(0x12dec55ce000, 0x489dde?, {0x7f93499a8000, 0x1000, 0x100000}, 0x219000)
+	github.com/unistack-org/storage/pkg/store/store.go:603 +0xf9
+github.com/unistack-org/storage/pkg/osd.(*objectBackend).ReadAt(0x7f939fe5b6d8?, {0x422338?, 0x12dec5628008?}, 0x12dec5989470?, 0x489b2f?, {0x7f93499a8000?, 0x0?, 0x12dec5989470?})
+	github.com/unistack-org/storage/pkg/osd/osd.go:535 +0x2a
+github.com/unistack-org/storage/pkg/sdsnet.(*Server).readInto(0x12dec5628008?, {0x1014230?, 0x10a6da0?}, {0x1015e38?, 0x12dec5582030?}, 0x12dec59896b8, {0x7f93499a8000, 0x28?, 0x100000})
+	github.com/unistack-org/storage/pkg/sdsnet/server.go:1386 +0x62
+github.com/unistack-org/storage/pkg/sdsnet.(*Direct).Do(0x12dec5814200, {0x1014230, 0x10a6da0}, 0x12dec59896b8, {0x0, 0x0, 0x0}, {0x7f93499a8000, 0x1000, 0x100000})
+	github.com/unistack-org/storage/pkg/sdsnet/direct.go:83 +0x25b
+github.com/unistack-org/storage/pkg/sdsnet.(*Pool).directCall(0x12dec582a1e0, {0x1014230?, 0x10a6da0?}, 0x0?, {0x0?, 0x2?, 0x20?}, {0x7f93499a8000, 0x1000, 0x100000})
+	github.com/unistack-org/storage/pkg/sdsnet/direct.go:126 +0x79
+github.com/unistack-org/storage/pkg/sdsnet.(*Pool).directRead(0x0?, {0x1014230?, 0x10a6da0?}, 0x0?, 0x0?, {0x7f93499a8000?, 0x12dec5989780?, 0x861b33?})
+	github.com/unistack-org/storage/pkg/sdsnet/direct.go:151 +0x6f
+github.com/unistack-org/storage/pkg/sdsnet.(*Pool).Read(0x12dec5830360?, {0x1014230?, 0x10a6da0?}, 0xf?, 0x1?, {0x7f93499a8000?, 0x0?, 0x0?})
+	github.com/unistack-org/storage/pkg/sdsnet/client.go:913 +0x3e
+github.com/unistack-org/storage/pkg/client.(*Volume).readChunk(0x12dec561ed20, {0x1014230, 0x10a6da0}, {0x7f93499a8000, 0x1000, 0x100000}, 0x5, 0x219000)
+	github.com/unistack-org/storage/pkg/client/client.go:1927 +0x5ca
+github.com/unistack-org/storage/pkg/client.(*Volume).ReadAt(0x12dec561ed20, {0x1014230, 0x10a6da0}, {0x7f93499a8000, 0x1014230?, 0x100000}, 0x1619000)
+	github.com/unistack-org/storage/pkg/client/client.go:1835 +0x335
+github.com/unistack-org/storage/pkg/nbd.(*VolumeBackend).ReadAt(0x9252b3?, {0x7f93499a8000?, 0x13?, 0x80?}, 0x1?)
+	github.com/unistack-org/storage/pkg/nbd/volume_backend.go:38 +0x4b
+github.com/unistack-org/storage/pkg/ublk.executeIO({0xc5552480?, 0x12?, 0xc0107521?}, {0x7f93499a8000, 0x80?, 0x100000}, {0x1015c58, 0x12dec547e430})
+	github.com/unistack-org/storage/pkg/ublk/io.go:282 +0xfc
+github.com/unistack-org/storage/pkg/ublk.(*queue).dispatch(0x12dec55648c0, 0x12dec5552300, 0xf4)
+	github.com/unistack-org/storage/pkg/ublk/queue_linux.go:183 +0x86
+github.com/unistack-org/storage/pkg/ublk.(*queue).serve(0x12dec55648c0, 0x12dec5552300)
+	github.com/unistack-org/storage/pkg/ublk/queue_linux.go:127 +0x305
+github.com/unistack-org/storage/pkg/ublk.(*Device).Start.func2(0x12dec591a040?)
+	github.com/unistack-org/storage/pkg/ublk/device_linux.go:356 +0x2b
+github.com/unistack-org/storage/pkg/ublk.(*lifecycle).doStart.func1(0x0)
+	github.com/unistack-org/storage/pkg/ublk/lifecycle.go:242 +0xd7
+created by github.com/unistack-org/storage/pkg/ublk.(*lifecycle).doStart in goroutine 97
+	github.com/unistack-org/storage/pkg/ublk/lifecycle.go:228 +0x93
+
+goroutine 105 [select]:
+main.watchUBLKCapacity({0x10142a0, 0x12dec5564870}, {0x12dec548ed78, 0x2}, {0x1015028, 0x12dec5552300}, {0x1015c58, 0x12dec547e430}, 0x12dec5533aa0)
+	github.com/unistack-org/storage/cmd/unistord/ublk_linux.go:328 +0x127
+created by main.(*ublkManager).create in goroutine 97
+	github.com/unistack-org/storage/cmd/unistord/ublk_linux.go:258 +0x671
+
+goroutine 3145452 [IO wait]:
+internal/poll.runtime_pollWait(0x7f93593b6000, 0x72)
+	runtime/netpoll.go:351 +0x85
+internal/poll.(*pollDesc).wait(0x12dec5946680?, 0x12dec5e1c6a1?, 0x0)
+	internal/poll/fd_poll_runtime.go:84 +0x27
+internal/poll.(*pollDesc).waitRead(...)
+	internal/poll/fd_poll_runtime.go:89
+internal/poll.(*FD).Read(0x12dec5946680, {0x12dec5e1c6a1, 0x1, 0x1})
+	internal/poll/fd_unix.go:170 +0x2a8
+net.(*netFD).Read(0x12dec5946680, {0x12dec5e1c6a1?, 0x3?, 0x129?})
+	net/fd_posix.go:68 +0x25
+net.(*conn).Read(0x12dec5b821e0, {0x12dec5e1c6a1?, 0x12dec5bac7d0?, 0x87da92?})
+	net/net.go:196 +0x45
+net/http.(*connReader).backgroundRead(0x12dec5e1c680)
+	net/http/server.go:742 +0x32
+created by net/http.(*connReader).startBackgroundRead in goroutine 3145451
+	net/http/server.go:738 +0xba

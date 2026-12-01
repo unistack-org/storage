@@ -1,0 +1,15 @@
+ublk export rp volume "vol3"
+  device: /dev/ublkb0
+device /dev/ublkb0
+[21:46:00] daemon stop rc=0 in 0s, result=success
+after stop: ublk devs: 
+[421773]: 2026/11/30 21:46:00 unistord: ublk "rp" -> volume "vol3" (2G, ro=false): block device /dev/ublkb0
+[421773]: 2026/11/30 21:46:00 unistord: admin: ublk device "rp" -> volume "vol3" (ro=false): block device /dev/ublkb0
+topping ublk-smoke-d.service - [systemd-run] /usr/local/bin/unistord-ublk -meta-dir meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -pg-num 64 -replicas 3 -create vol1:2G -create vol2:2G -create vol3:2G -direct
+topped ublk-smoke-d.service - [systemd-run] /usr/local/bin/unistord-ublk -meta-dir meta -osd 0@osd0 -osd 1@osd1 -osd 2@osd2 -crushmap map.txt -pg-num 64 -replicas 3 -create vol1:2G -create vol2:2G -create vol3:2G -direct 
+[21:46:01] daemon up pid=444529 
+replayed device: /dev/ublkb0
+[444529]: 2026/11/30 21:46:00 unistord: admin: export replay: ublk "rp" -> "vol3" restored (ro=false)
+pattern md5: 816a766f266022a1e74855eb8f641775
+replay  md5: 816a766f266022a1e74855eb8f641775
+--- kernel ublk lines:

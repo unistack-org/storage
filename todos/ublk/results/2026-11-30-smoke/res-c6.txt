@@ -1,0 +1,6 @@
+device: /dev/ublkb0
+blkdiscard rc=0
+blkdiscard -z rc=0
+0-16M  neighbour: intact
+16-32M zeroes:    zero
+32-48M neighbour: intact

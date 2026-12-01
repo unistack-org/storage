@@ -1,0 +1,11 @@
+device: /dev/ublkb0
+[21:43:50] rm under load
+removed ublk export "u1"
+rm rc=0
+fio rc=4
+fio err:       1 fio: io_u error on file /dev/ublkb0: No space left on device: write offset=255758336, buflen=4096       1 fio: io_u error on file /dev/ublkb0: No space left on device: write offset=347533312, buflen=4096       1 fio: io_u error on file /dev/ublkb0: No space left on device: write offset=450912256, buflen=4096       1 fio: io_u error on file /dev/ublkb0: No space left on device: write offset=520962048, buflen=4096       1 fio: io_u error on file /dev/ublkb0: No space left on device: write offset=586039296, buflen=4096 
+device after rm: ls: cannot access '/dev/ublkb0': No such file or directory
+ublk devs: 
+daemon alive: 200
+D-state: 0
+--- kernel ublk lines:

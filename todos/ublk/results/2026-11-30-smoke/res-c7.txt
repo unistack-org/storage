@@ -1,0 +1,25 @@
+before: 2147483648
+{
+  "name": "vol1",
+  "size": 3221225472,
+  "oid_base": 1,
+  "oid_shift": 22,
+  "oid_count": 512,
+  "extents": [
+    {
+      "base": 1540,
+      "count": 256
+    }
+  ],
+  "replicas": 3,
+  "min_size": 2,
+  "rule": "",
+  "pg_num": 64,
+  "epoch": 0,
+  "size_human": "3G",
+  "usage": 2147483648,
+  "usage_human": "2G"
+}
+
+after:  3221225472 want 3221225472
+[421773]: 2026/11/30 21:43:11 unistord: admin: removed ublk device "r2"

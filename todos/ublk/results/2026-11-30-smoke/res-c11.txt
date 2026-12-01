@@ -1,0 +1,5 @@
+device: /dev/ublkb0
+profile bytes: 12616
+fio rc=0
+seconds logged: 15 seconds with 0 IOPS: 0
+  read 11259 KiB/s 2814 IOPS

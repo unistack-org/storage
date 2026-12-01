@@ -1,0 +1,5 @@
+crw-------. 1 root root 10, 262 Nov 30 21:11 /dev/ublk-control
+CONFIG_BLK_DEV_UBLK=m
+CONFIG_BLKDEV_UBLK_LEGACY_OPCODES=y
+existing ublk devices: 
+unistord v2026.11.10.02-devel-135-gf728b91c5c2b (f728b91c5c2bac68611e2c3865b13c139e1f36ff develop)
