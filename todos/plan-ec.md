@@ -171,14 +171,23 @@ RMW-чтение целевого блока (1) + запись целевого
    4+2 9→6 (−33 %), 6+3 13→8 (−38 %). Требование: запись — один
    contiguous-диапазон в одном data-чанке (у нас так и есть, 4 MiB-чанк),
    degraded-группа (k−1 и менее живых) — старый полный путь.
-   **Стоимость:** `klauspost/reedsolomon` (наш E4-зависимый) НЕ раскрывает
-   матрицу энкодинга и не имеет инкрементального API (только Encode/Reconstruct
-   по полному набору). Значит дельта-путь требует **своего** GF(2⁸) + матрицы
-   (Vandermonde/Cauchy детерминированы, ~100–200 LOC на той же infra
-   golden-векторов E0). Реализуем в E4 как отдельное ADR: (a) свой GF(2⁸)+
-   матрица — берём экономию k−1 чтений уже в v1; (b) полный re-encode (как у
-   Vitastor) в v1, дельта в v2 — проще, но без экономии. Рекомендую (a) —
-   матрица и так нужна для scrub/локации ошибок.
+   **Стоимость:** `klauspost/reedsolomon` (v1.14.2) **уже имеет** инкрементальный
+   API: `Encoder.Update(shards, newDatashards)` — делает ровно
+   `new_parity = old_parity ⊕ coef·delta` (SIMD, `galMulSliceXor`), nil для
+   неизменённых data-шардов разрешён (проверено: k=4, m=2, nil → parity
+   корректна). Матрицу можно задать своей: `WithCustomMatrix(vandermonde)`
+   (или `WithJerasureMatrix()` для ISA-L-совместимой). **Ограничение**:
+   `Update` — full-shard гранулярность (все входы ровно shardSize), range-
+   ограниченного варианта нет. Для нашего 4K-дельта-пути (4 KiB внутри 4 MiB)
+   `Update` требует полные 4 MiB old+new data + m×4 MiB parity входы/выходы →
+   1024× избыточный I/O по паритету. Вывод: **свой** GF(2⁸) multiply для
+   range-limited 4K-дельты (~50–100 LOC, табличная запись) — только для
+   hot-path; full-shard rebuild/scrub/full-encode — через `Update`/`Encode`
+   библиотеки (SIMD). АDR E4: (a) свой GF(2⁸) range-delta v1 + `Update`
+   для full-shard; (b) только full-shard `Update` v1 (проще, но +1024× I/O
+   на 4K-запись). Рекомендую (a) — экономия k−1 чтений + 4K-гранулярность.
+   **Опционально (v2/fork)**: PR в klauspost/reedsolomon — `UpdateRange`
+   (offset+len, работает по subrange), тогда свой GF(2⁸) убирается.
 3. **RDMA** (их 1.3.0 без ODP, 1.10 автонастройка): EC 2+1 T12Q128 write
    278k→821k IOPS (×3), CPU сети на OSD ×2 меньше; T1Q1 3525→4903. Для
    насыщенных EC-записей — самый большой единичный множитель. У нас TCP;
@@ -353,10 +362,13 @@ replicate↔EC существующих томов — вне объёма (v1).
   чистый Go = нет нативной зависимости = класс ISA-L-2.31 у нас невозможен
   принципиально). Версия пинится в go.mod, golden-векторы (ISA-L-совместимые,
   4+2/6+3/2+1/8+3) + fuzz в тестах. XOR-фаст-path для m=1 — опционально (v2).
-  **Нюанс §1.8 п.2:** библиотека не раскрывает матрицу и не умеет
-  инкрементальный update — дельта-паритет (ADR §7.6 вариант a) требует
-  собственного GF(2⁸) + той же Vandermonde-матрицы; тогда `reedsolomon`
-  остаётся референсом/фолбэком полного re-encode и reconstruct.
+  **Нюанс §1.8 п.2:** библиотека **умеет** инкрементальный update
+  (`Encoder.Update`, v1.9.9+) и **раскрывает** матрицу
+  (`WithCustomMatrix`/`WithJerasureMatrix`). `Update` — full-shard
+  гранулярность; range-limited 4K-дельта требует собственного GF(2⁸)
+  multiply (~50–100 LOC). `reedsolomon` = full-shard encode/reconstruct/
+  rebuild/scrub (SIMD) + full-shard delta; свой GF(2⁸) = range-limited
+  4K-дельта (hot-path). Опционально: fork/PR `UpdateRange` в upstream.
 
 ### 3.3 Протокол v4 (`pkg/sdsnet/protocol.go`)
 
@@ -445,11 +457,11 @@ usable EC 2+1/4+2 без снапшотов.
 
 | Фаза | Содержание | LOC (prod/test) | Недели |
 |---|---|---|---|
-| **E0 Spike/ADR** | ADR: семантика min_size/quorum, протокол v4 (write/commit/rollback, LSN), геометрия OID-групп, EC+снапшоты (страйд-CoW), **дельта-паритет (a: свой GF(2⁸)+матрица / b: полный re-encode, см. §1.8 п.2)**; bench reedsolomon (klauspost vs свой, 4 MiB чанки); golden-векторы ISA-L-совместимые; полигон 6 targets | 0 / ~1k | 2–3 |
+| **E0 Spike/ADR** | ADR: семантика min_size/quorum, протокол v4 (write/commit/rollback, LSN), геометрия OID-групп, EC+снапшоты (страйд-CoW), **дельта-паритет (a: свой GF(2⁸) range-delta + `Update` full-shard / b: только `Update` full-shard, см. §1.8 п.2)**; bench reedsolomon `Update` (full-shard, 4 MiB чанки) + свой GF(2⁸) range-delta (4K); golden-векторы ISA-L-совместимые; полигон 6 targets | 0 / ~1k | 2–3 |
 | **E1 Метаданные+CLI** | PoolRecord Mode/k/m, Validate, VolumeSpec resolve+OIDCount', `unistorctl pool create --ec N+K`, `vol create` контроль, HTTP API, ошибки/док-страница | 0.8k / 0.5k | 1.5–2 |
 | **E2 Протокол+OSD версионность** | sdsnet v4: Version/Role в заголовке, OpWriteV/Commit/Rollback/StatVersion; OSD journal stable/unstable, GC осиротевших unstable; batch-варианты; compat v3↔v4 | 1.5k / 1k | 3–4 |
 | **E3 Клиентский EC happy path** | геометрия групп, encode/decode обёртка, full-stripe write+commit, полное чтение, EC 2+1 на 3–4 target'ах стенда, метрики | 1.5k / 1.5k | 3–4 |
-| **E4 RMW + degraded** | частичные записи (read-modify-write) с **дельта-обновлением паритета** (`new_parity=old⊕coef·delta`, экономит k−1 чтений — наш апгрейд к их `calc_rmw_parity_ec`), EIO-правило incomplete, degraded-чтение/реконструкция, откат/ENOSPC-матрица, per-stripe сериализация, TRIM (zero-stripe fast path), maxReplicas→12 | 1.5k / 1.5k | 4–5 |
+| **E4 RMW + degraded** | частичные записи (read-modify-write) с **дельта-обновлением паритета** (`new_parity=old⊕coef·delta`, экономит k−1 чтений — наш апгрейд к их `calc_rmw_parity_ec`; full-shard через `Encoder.Update` библиотеки, range-4K через свой GF(2⁸)), EIO-правило incomplete, degraded-чтение/реконструкция, откат/ENOSPC-матрица, per-stripe сериализация, TRIM (zero-stripe fast path), maxReplicas→12 | 1.5k / 1.5k | 4–5 |
 | **E5 Rebuild + scrub + fix** | фоновый rebuild (CRUSH-выбор цели, QoS-пейсинг), scrub-верификация страйпов, локатор + `vol fix`, интеграция с recovery v1-очередью | 1.5k / 1k | 3–4 |
 | **E6 Снапшоты/клоны + полигон + прод** | страйд-CoW снапшотов, клон/flatten EC-томов, квоты×EC, chaos-матрица на 6+ target'ах, DST-посевы, тюнинг (параллельность RMW, batch commit), runbook | 1.2k / 1.5k | 4–6 |
 
@@ -511,6 +523,7 @@ EC 8+3 (>12 шардов), EC-снапшот-режим «read-only пул», ш
 4. EC v1 только 4+2 и 2+1 (капа maxShards=12) — ок?
 5. Снапшоты EC = страйд-CoW (дорого, E6) vs запрет снапшотов EC-томов в v1
    (рекомендую начать с запрета, CoW включить в E6 при готовности).
-6. Дельта-паритет: (a) свой GF(2⁸)+матрица с первого дня — экономит k−1
-   чтений на запись (§1.8 п.2, рекомендую) vs (b) v1 полный re-encode как у
-   Vitastor, дельта в v2 (проще, но знаменатель без −33 %).
+6. Дельта-паритет: (a) свой GF(2⁸) range-delta + `Encoder.Update`
+   (full-shard) — экономит k−1 чтений + 4K-гранулярность, §1.8 п.2
+   (рекомендую) vs (b) только `Update` full-shard (проще, но 1024× I/O
+   на 4K-запись). Опционально v2: PR `UpdateRange` в klauspost/reedsolomon.

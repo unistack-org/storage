@@ -178,7 +178,7 @@ S3 не меняет блочное устройство:
 | Модуль | Зачем | Альтернатива и почему нет |
 |---|---|---|
 | `github.com/cockroachdb/pebble` (v1.x, последняя минорная старше 2 недель) | LSM range'ей | bbolt уже есть, но B+tree с одним писателем плохо держит write-heavy индекс |
-| `github.com/klauspost/reedsolomon` | RS с asm (AVX2/GFNI/NEON) | свой GF(2⁸) медленнее в 5–10×; golden-векторы обязательны |
+| `github.com/klauspost/reedsolomon` | RS с asm (AVX2/GFNI/NEON); уже умеет инкрементальный `Encoder.Update` (дельта `old⊕coef·delta`, nil-шарды ок) и `WithCustomMatrix`/`WithJerasureMatrix` (своя Vandermonde) | свой GF(2⁸) нужен только для range-limited 4K-дельты (~50–100 LOC, `Update` — full-shard); golden-векторы обязательны |
 
 Тестовые зависимости (`aws-sdk-go-v2` и т. п.) подключаются только в
 отдельном модуле `tests/s3compat/go.mod`. В основной `go.mod` они не попадают.

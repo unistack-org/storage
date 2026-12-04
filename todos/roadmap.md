@@ -801,6 +801,13 @@ CONTRACT, шаги 00–90 и вехи M1–M5.
       (фазы E0–E6, ~8–10k LOC, 22–32 нед.): `todos/plan-ec.md`** — EC-параметры
       на уровне пула (mode/k/m, min_size=k), EC-логика в клиенте, протокол v4
       (write/commit/rollback), стенд ≥6 target'ов.
+      **Найдено (2026-12-04):** `klauspost/reedsolomon` v1.14.2 уже умеет
+      инкрементальный `Encoder.Update` (дельта-паритет `old⊕coef·delta`, nil для
+      неизменённых шардов — экономит k−1 чтений) и `WithCustomMatrix`/
+      `WithJerasureMatrix` (своя Vandermonde) — план §1.8 п.2/§3.2 поправлен.
+      Реальный gap только range-limited 4K-дельта (у `Update` full-shard
+      гранулярность) → свой GF(2⁸) ~50–100 LOC; опционально PR `UpdateRange`
+      в upstream.
 - [x] квоты, QoS (IOPS/BPS-шейпинг per-volume) — квота с честным ENOSPC и
       live-обновлением (`vol qos`), шейпинг гостя + админский класс без
       ограничений; менять можно на включённом томе.
