@@ -689,6 +689,51 @@ API из коробки). Записан как вариант (f) рядом с
 (air-gap аудит) либо как образовательная задача. Если «минимализм
 зависимостей» станет жёстким требованием — идём в (e), не в (g).
 
+**Вариант (h): «взять куски из глицерине-стека» + «ещё компактнее:
+tinyraft / antietcd-on-Go» (2026-12, вопрос владельца).**
+
+- **glycerine/rpc25519 + tube.** Tube — production-raft (pre-vote, sticky
+  leader, read-lease, клиент-сессии, Mongo-Raft-Reconfig, встроенный
+  ART-KV): 54 файла / 69k строк не-тест. Probe-замер: `import tube` = 28 МБ
+  бинаря, 35 requires / 66 модулей в build list. Файловая связность
+  (проверено по импортам в v1.57.4): `art/`, `rle.go`, `hlc.go` — 0 deps,
+  извлекаемы 1-в-1; `leased/` — только greenpack; но `tube.go` (19.6k),
+  `czar.go`, `wal.go`, `par.go`, `admin.go` жёстко тянут родительский пакет
+  rpc25519, а `hermes/` (12.5k строк) — rpc25519+tube+vfs+yogadb. Родитель
+  rpc25519 сам = 22 МБ, 65–85 модулей графа. Вывод: компактным «куском» tube
+  не является — ядро не вырвать от стека; как замена нашего etcd-io/raft
+  добавляет ~50 модулей против наших 0. Не берём.
+- **gosimnet** (glycerine) — 486 строк, тонкая обёртка над Simnet из
+  rpc25519. Реальный симулятор = `simnet*.go` в корне rpc25519 (~8k строк,
+  9 файлов; deps: hash/rbtree/idem/blake3 — самодостаточен, НЕ тянет
+  родительский rpc). API: FaultCircuit/FaultHost/RepairCircuit/RepairHost,
+  AlterCircuit/AlterHost (задержка/потеря/Deaf), GetSimnetSnapshot,
+  NewScenario (+synctest-детерминизм GOEXPERIMENT=synctest). Кандидат на
+  интеграцию как test-only DST-симулятор raft-кластеров (не raft-ядро).
+- **tinyraft-go** (git.yourcmc.ru/vitalif/tinyraft-go): 505 строк, 0 deps
+  (fmt/rand/sync/time), но по README «leader election isolated from the rest
+  of the algorithm» — только election/пинги/OnChange, без репликации лога,
+  snapshot, conf change = отклонённый в (g) «своё raft». Плюс нет LICENSE
+  (git ls-files: только README+код) и внутренний GitLab, без активности с
+  2024-05. Не кандидат.
+- **antietcd «на Go»** — по определению это вариант (e): etcd-io/raft — то
+  же ядро, вырезанное etcd 3.6 до consensus-only чистого Go-модуля. Писать
+  consensus с нуля = (g). Не дублируем.
+
+**Вердикт (h): остаёмся на (e).** Замеры: go.etcd.io/raft/v3 standalone =
+9-модульный граф; в build list репо raft добавляет **0 новых модулей** — все
+8 transitives (datadriven, go-spew, go-cmp, go-difflib, testify, yaml.v3,
+golang/protobuf, google/protobuf) уже в наших 56. Маржинальная цена raft'а
+= 1 модуль, ни одного нового; реальная цена — 3172 строки клея в pkg/meta
+(raftstore 1907 / rafttransport 555 / raftproxy 229 / тест 481), где ~1900 —
+наше bbolt-хранилище/snapshot/ConfChangeV2, а не библиотека. Единственный
+рычаг «ещё компактнее» — сжатие wire-формата в rafttransport.go (protobuf →
+компактный бинарный кодирование, greenpack/msgp): граф не меняется (protobuf
+и так в списке), режутся только байты в эфире. NATS JetStream-raft
+(~10k строк, Apache-2.0) как «тип такого»: без read-index (мы и так на
+serializable), вшит в пакет `server` моно-репо — не отдельный импортируемый
+модуль; извлечение = ~30 файлов + пере-валидация. Не рекомендуем.
+
 ### M6.3 Recovery — ✅ реализовано (v1)
 
 Клиент умел: не терять подтверждённые записи, работать с мёртвым OSD,
