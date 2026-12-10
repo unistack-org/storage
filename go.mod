@@ -8,7 +8,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/maypok86/otter/v2 v2.4.0
 	github.com/phuslu/lru v1.0.25
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.etcd.io/raft/v3 v3.7.0
 	go.unistack.org/micro-meter-victoriametrics/v5 v5.0.2
 	go.unistack.org/micro/v5 v5.0.4
